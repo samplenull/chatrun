@@ -227,7 +227,7 @@ def worker(ident, lease_fd):
         env = dict(os.environ)
         # Remove Alfred-specific metadata and our UI variables from the child environment.
         env = {k: v for k, v in env.items() if not k.startswith("alfred_") and k not in
-               {"cwd", "revision", "confirm", "view_run", "signature"}}
+               {"cwd", "revision", "confirm", "view_run", "signature", "dirty"}}
         env.setdefault("PYTHONUNBUFFERED", "1")
         with (path / "output.log").open("ab", buffering=0) as log:
             proc = subprocess.Popen([m["shell"], "-l", "-e", "-o", "pipefail",
@@ -359,7 +359,7 @@ def notify(text):
 def execute(mode, args):
     with locked() as state:
         active = active_run(state)
-        if mode == "append-hotkey":
+        if mode in {"append-hotkey", "capture-open"}:
             cwd = state["current"]
             if not cwd:
                 raise UserError("Open ChatRun and choose a directory first.")
@@ -475,10 +475,15 @@ def main():
         if mode == "append-hotkey":
             notify(result)
             return
+        if mode == "capture-open":
+            print("open")
+            return
     except Exception as exc:
-        if mode == "append-hotkey":
+        if mode in {"append-hotkey", "capture-open"}:
             notify(str(exc))
             print(str(exc), file=sys.stderr)
+            if mode == "capture-open":
+                print("open")
             return
         result = message(str(exc), True)
     print(json.dumps(result, ensure_ascii=False))
