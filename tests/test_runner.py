@@ -218,6 +218,27 @@ class RunnerTests(unittest.TestCase):
         self.assertNotIn("<script>alert(1)</script>", result)
         self.assertIn("&lt;script&gt;", result)
 
+    def test_capture_replaces_previous_input_and_clears_output(self):
+        ident = self.start("printf 'old result'")["variables"]["view_run"]
+        self.wait(ident)
+        with patch.object(runner, "clipboard", return_value="printf 'new command'"):
+            runner.execute("capture-open", [])
+        loaded = runner.execute("load", [])
+        self.assertEqual(loaded["update"]["ids"]["editor"]["text"], "printf 'new command'")
+        self.assertEqual(loaded["variables"]["view_run"], "")
+        self.assertEqual(len(runner.history()), 1)
+        with patch.object(runner, "clipboard", return_value="echo replacement"):
+            runner.execute("capture-open", [])
+        self.assertEqual(runner.execute("load", [])["update"]["ids"]["editor"]["text"], "echo replacement")
+        self.assertEqual((runner.ROOT / "recovered-draft.txt").read_text(), "printf 'new command'")
+
+    def test_empty_capture_preserves_input(self):
+        runner.execute("autosave", [str(self.cwd), self.revision(), "echo existing"])
+        with patch.object(runner, "clipboard", return_value="   "):
+            with self.assertRaises(runner.UserError):
+                runner.execute("capture-open", [])
+        self.assertEqual(runner.execute("load", [])["update"]["ids"]["editor"]["text"], "echo existing")
+
     def test_edited_path_must_be_applied(self):
         with self.assertRaises(runner.UserError):
             runner.execute("start", [str(self.cwd), self.revision(), "echo nope", "", "/tmp"])
