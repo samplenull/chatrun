@@ -15,7 +15,7 @@ spec.loader.exec_module(runner)
 class RunnerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.cwd = self.root / "project"
         self.cwd.mkdir()
         data = self.root / "data"
