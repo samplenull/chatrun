@@ -201,7 +201,7 @@ def validate_script(text):
         raise UserError("Input is empty.")
     if re.match(r"^\[cwd\]\s", stripped) and re.search(r"(?m)^\[script\]\s*$", stripped) and re.search(r"(?m)^\[output\]\s*$", stripped):
         raise UserError("Clipboard contains a ChatRun report, not a script.")
-    if re.search(r"(?m)^\s*(?:```|~~~)", stripped):
+    if re.match(r"^(?:```|~~~)", stripped):
         raise UserError("Remove Markdown code fences before running.")
     if re.match(r"(?is)^<(?:!doctype\s+html|html\b|\?xml\b|body\b|head\b)", stripped):
         raise UserError("Input looks like HTML or XML, not shell code.")
@@ -752,7 +752,7 @@ def run_ui(state, ident, previous="", inspection=""):
         if old[:7] != base[:7] or (len(old) > 7 and old[7] != base[7]):
             text, _ = tail(path)
             ids["output"] = {"text": output_html(text, p, running)}
-        if not running and not inspection and len(old) >= 8 and old[0] == ident and old[7]:
+        if not active and not inspection and len(old) >= 8 and old[0] == ident and old[7]:
             ids["copy_close"] = {**controls["copy_close"], "focus": True}
     return response(ids, variables={"view_run": ident, "signature": signature})
 
@@ -947,7 +947,8 @@ def execute(mode, args):
             d.update(revision=d["revision"] + 1, append_offsets={}, run_id=ident)
             persist(state)
             result = workspace_ui(state)
-            if not active_run(state):
+            # Only focus here if the returned UI actually represents a finished run.
+            if result.get("update", {}).get("ids", {}).get("copy_close", {}).get("enabled"):
                 result = merge(result, response({"copy_close": {"enabled": True, "focus": True}}))
             return result
         if mode == "cancel":
@@ -966,6 +967,13 @@ def execute(mode, args):
             index = ids.index(current) if current in ids else 0
             index = max(0, min(len(ids) - 1, index + (1 if mode == "older" else -1)))
             return run_ui(state, ids[index])
+        if mode == "copy-on-return":
+            # Return is scoped to the Output pane, never to the editor.
+            ident = args[0].strip()
+            inspection = args[1].strip() if len(args) > 1 else ""
+            if active or not ident or (inspection or current_run(state)) != ident:
+                return {}
+            mode = "copy-close"
         if mode in {"copy-report", "copy-close", "copy-full", "reveal"}:
             path = run_dir(args[0].strip())
             if mode == "reveal":
