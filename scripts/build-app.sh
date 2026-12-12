@@ -79,7 +79,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/ChatRun" "$APP/Contents/MacOS/ChatRun"
 chmod 755 "$APP/Contents/MacOS/ChatRun"
 cat > "$APP/Contents/Info.plist" <<PLIST
@@ -90,6 +90,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>$DISPLAY</string>
   <key>CFBundleDisplayName</key><string>$DISPLAY</string>
   <key>CFBundleExecutable</key><string>ChatRun</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD</string>
@@ -102,6 +103,10 @@ PLIST
 /usr/bin/plutil -insert ChatRunGitCommit -string "$COMMIT" "$APP/Contents/Info.plist"
 /usr/bin/plutil -insert ChatRunBuiltAt -string "$BUILT_AT" "$APP/Contents/Info.plist"
 /usr/bin/plutil -lint "$APP/Contents/Info.plist"
+ICONSET="$WORK/AppIcon.iconset"
+mkdir "$ICONSET"
+swift "$PACKAGE/Branding/render-icon.swift" "$ICONSET" "$MODE"
+/usr/bin/iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 # Do not expose the configured certificate name in codesign diagnostics.
 if ! /usr/bin/codesign "${SIGN[@]}" "$APP" >"$WORK/sign.log" 2>&1; then
   echo "Code signing failed. Check the configured identity and keychain." >&2
