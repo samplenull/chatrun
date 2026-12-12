@@ -42,7 +42,7 @@ public enum Context {
 
     // The caller must use a background queue. Read while the process runs.
     private static func command(_ executable: String, _ args: [String],
-                                cwd: String? = nil) throws -> (Int32, Data) {
+                                cwd: String? = nil, timeout: Double = 3) throws -> (Int32, Data) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = args
@@ -57,7 +57,7 @@ public enum Context {
         let timer = DispatchWorkItem {
             if process.isRunning { process.terminate() }
         }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 3, execute: timer)
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         timer.cancel()
@@ -186,6 +186,71 @@ public enum Context {
     public static func revalidate(_ target: Target) throws {
         guard try inspect(target.path) == target else {
             throw ContextError("Directory, repository identity or branch changed. Resolve context again.")
+        }
+    }
+
+
+    // This changes Git state only when the UI explicitly confirms the plan.
+    public static func createWorktree(project: Project, headers: Headers, destination: String,
+                                      remote: String? = nil) throws -> Target {
+        guard let branch = headers.branch, let identity = project.common,
+              try directory(project.root) == project.root, try common(project.root) == identity else {
+            throw ContextError("A registered Git project and explicit Branch are required.")
+        }
+        let (valid, _) = try git(project.root, ["check-ref-format", "--branch", branch])
+        guard valid == 0, !branch.hasPrefix("-"), !branch.hasPrefix("@") else {
+            throw ContextError("Invalid literal branch name.")
+        }
+        let expanded = (destination as NSString).expandingTildeInPath
+        let url = URL(fileURLWithPath: expanded).standardizedFileURL
+        let parent = try directory(url.deletingLastPathComponent().path)
+        let path = URL(fileURLWithPath: parent).appendingPathComponent(url.lastPathComponent).path
+        guard !FileManager.default.fileExists(atPath: path),
+              (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) == nil else {
+            throw ContextError("Worktree destination already exists.")
+        }
+        if let wanted = headers.worktree {
+            let matches: Bool
+            if wanted.hasPrefix("/") || wanted.hasPrefix("~/") {
+                let requested = URL(fileURLWithPath: (wanted as NSString).expandingTildeInPath).standardizedFileURL
+                let requestedParent = try directory(requested.deletingLastPathComponent().path)
+                matches = URL(fileURLWithPath: requestedParent).appendingPathComponent(requested.lastPathComponent).path == path
+            } else { matches = wanted == url.lastPathComponent }
+            guard matches else { throw ContextError("Destination does not match the Worktree header.") }
+        }
+        let trees = try worktrees(project.root)
+        guard !trees.contains(where: { $0.branch == branch }) else {
+            throw ContextError("Branch is already checked out. Resolve or edit the Worktree header.")
+        }
+        let (local, _) = try git(project.root, ["show-ref", "--verify", "--quiet", "refs/heads/" + branch])
+        var args = ["-C", project.root, "worktree", "add"]
+        if let remote {
+            guard local != 0, !remote.isEmpty, !remote.hasPrefix("-") else {
+                throw ContextError("Tracking branch plan no longer matches Git state.")
+            }
+            let ref = "refs/remotes/" + remote + "/" + branch
+            let (exists, _) = try git(project.root, ["show-ref", "--verify", "--quiet", ref])
+            guard exists == 0 else { throw ContextError("Remote-tracking branch is unavailable. Fetch explicitly first.") }
+            args += ["--track", "-b", branch, "--", path, remote + "/" + branch]
+        } else {
+            guard local == 0 else { throw ContextError("Local branch does not exist. Choose a fetched remote branch or create it explicitly.") }
+            args += ["--", path, branch]
+        }
+        let (code, _) = try command("/usr/bin/git", args, timeout: 120)
+        guard code == 0 else { throw ContextError("Git worktree add failed. Inspect Git state before retrying.") }
+        let target = try resolve(headers, projects: [alias(project.name): project], chosen: path)
+        guard target.path == path else { throw ContextError("Created worktree does not match requested context.") }
+        return target
+    }
+
+    public static func availableTrackingRemotes(project: Project, branch: String) throws -> [String] {
+        let (local, _) = try git(project.root, ["show-ref", "--verify", "--quiet", "refs/heads/" + branch])
+        if local == 0 { return [] }
+        let (code, names) = try git(project.root, ["remote"])
+        guard code == 0 else { throw ContextError("Cannot list Git remotes.") }
+        return try names.split(separator: "\n").map(String.init).filter { remote in
+            let (exists, _) = try git(project.root, ["show-ref", "--verify", "--quiet", "refs/remotes/" + remote + "/" + branch])
+            return exists == 0
         }
     }
 
