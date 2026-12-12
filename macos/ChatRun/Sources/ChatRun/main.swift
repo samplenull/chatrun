@@ -496,7 +496,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let header = makeWorkspaceHeader()
         let controller = NSViewController()
         let background = NSVisualEffectView()
-        background.material = .hudWindow
+        background.material = .windowBackground
         background.blendingMode = .behindWindow
         background.state = .followsWindowActiveState
         controller.view = background
@@ -1068,9 +1068,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         moreButton.isEnabled = !running && !creating && !rawCopyInProgress
         runButton.isHidden = running || inspection != nil
         copyButton.isHidden = !hasResult || running
-        WorkspaceAppearance.action(runButton, primary: !hasResult)
-        WorkspaceAppearance.action(copyButton, primary: true)
-        WorkspaceAppearance.action(stopButton, destructive: true)
+        WorkspaceAppearance.tint(runButton, primary: !hasResult)
+        WorkspaceAppearance.tint(copyButton, primary: true)
+        WorkspaceAppearance.tint(stopButton, destructive: true)
         output.headingGroup.isHidden = !outputMode.isHidden
         let hint = inspection == nil ? (historyHint ?? currentRecord.map(lastRunDescription)) : nil
         lastRunLabel.stringValue = hint ?? ""
