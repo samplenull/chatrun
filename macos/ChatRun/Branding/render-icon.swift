@@ -89,8 +89,9 @@ func render(_ pixels: Int, name: String) throws {
     NSGraphicsContext.current = context
     NSColor.clear.setFill()
     NSBezierPath(rect: NSRect(x: 0, y: 0, width: pixels, height: pixels)).fill()
-    let transform = AffineTransform(scale: CGFloat(pixels) / 1024)
-    (transform as NSAffineTransform).concat()
+    let transform = NSAffineTransform()
+    transform.scale(by: CGFloat(pixels) / 1024)
+    transform.concat()
     artwork()
     NSGraphicsContext.restoreGraphicsState()
     guard let png = bitmap.representation(using: .png, properties: [:]) else {
