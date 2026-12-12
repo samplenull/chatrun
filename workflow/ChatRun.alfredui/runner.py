@@ -384,6 +384,8 @@ def execute(mode, args):
             return merge(context_ui(state), message("Working directory selected."))
         if mode in {"save", "append", "start", "clear"}:
             cwd, rev, text = args[:3]
+            if mode == "start" and args[4] != cwd:
+                raise UserError("Apply the directory field with Use directory before running.")
             d = save_draft(state, cwd, rev, text)
             if mode == "save":
                 persist(state)
