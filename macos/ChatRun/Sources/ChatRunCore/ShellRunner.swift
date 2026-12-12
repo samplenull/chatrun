@@ -8,7 +8,15 @@ public final class ShellRunner {
         case rejected(String)
     }
 
+    private final class Request {
+        private let lock = NSLock()
+        private var cancelled = false
+        func cancel() { lock.lock(); cancelled = true; lock.unlock() }
+        var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
+    }
+
     private final class Session {
+        let request: Request
         var record: RunRecord
         let start = ProcessInfo.processInfo.systemUptime
         var pid: pid_t = 0
@@ -24,13 +32,16 @@ public final class ShellRunner {
         var escalated = false
         var publicationPending = false
         var issue: String?
-        init(_ record: RunRecord) { self.record = record }
+        var logFailed = false
+        init(_ record: RunRecord, request: Request) { self.record = record; self.request = request }
     }
 
     private let queue = DispatchQueue(label: "chatrun.runner", qos: .userInitiated)
     private let store: RunStore
     private let notify: (Event) -> Void
     private var session: Session?
+    private let requestLock = NSLock()
+    private var request: Request?
 
     public init(store: RunStore, notify: @escaping (Event) -> Void) {
         self.store = store
@@ -40,22 +51,36 @@ public final class ShellRunner {
     // Resolve using the same registry snapshot and compare to the UI's exact target.
     // The caller must already have explicitly confirmed any advisory format warning.
     public func start(script: String, expected: Target, projects: [String: Project], chosen: String?) {
+        let request = Request()
+        requestLock.lock()
+        guard self.request == nil else {
+            requestLock.unlock()
+            notify(.rejected("A run is already active."))
+            return
+        }
+        self.request = request
+        requestLock.unlock()
         queue.async {
-            guard self.session == nil else { self.notify(.rejected("A run is already active.")); return }
             do {
+                guard !request.isCancelled else { throw ContextError("Run cancelled before launch.") }
                 let headers = try Headers.parse(script)
                 let resolved = try Context.resolve(headers, projects: projects, chosen: chosen)
                 guard resolved == expected else { throw ContextError("Execution context changed. Review the resolved directory again.") }
                 try Context.validateScript(script)
+                guard !request.isCancelled else { throw ContextError("Run cancelled before launch.") }
                 let record = try self.store.create(script: script, target: resolved, project: headers.project)
-                let run = Session(record)
+                let run = Session(record, request: request)
                 self.session = run
                 self.publish(run)
                 do {
                     run.log = try FileHandle(forWritingTo: self.store.logURL(record.id))
                     // Last check immediately before the atomic child cwd setup.
                     try Context.revalidate(resolved)
-                    let environment = Context.cleanEnvironment.map { "\($0.key)=\($0.value)" }
+                    guard !request.isCancelled else { self.finish(run, code: nil, status: .cancelled); return }
+                    // The login shell should still use the user's configured zsh startup files.
+                    let environment = ProcessInfo.processInfo.environment.filter {
+                        !$0.key.hasPrefix("GIT_") && !$0.key.hasPrefix("alfred_")
+                    }.map { "\($0.key)=\($0.value)" }
                     var env: [UnsafeMutablePointer<CChar>?] = environment.map { strdup($0) }
                     defer { for pointer in env { free(pointer) } }
                     guard !env.contains(where: { $0 == nil }) else { throw ContextError("Cannot allocate child environment.") }
@@ -70,34 +95,51 @@ public final class ShellRunner {
                     run.pid = pid
                     run.fd = fd
                     run.record.status = .running
-                    let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: self.queue)
+                    let childPID = pid
+                    let readFD = fd
+                    let source = DispatchSource.makeReadSource(fileDescriptor: readFD, queue: self.queue)
                     run.source = source
                     source.setEventHandler { [weak self, weak run] in
                         guard let self, let run else { return }
                         self.drain(run)
                     }
-                    source.setCancelHandler { close(fd) }
+                    source.setCancelHandler { close(readFD) }
                     source.resume()
                     DispatchQueue.global(qos: .utility).async {
-                        let waitResult = cr_wait_exit(pid)
+                        let waitResult = cr_wait_exit(childPID)
                         self.queue.async { self.childExited(run, waitResult: waitResult) }
                     }
                     do { try self.store.save(run.record) }
                     catch { self.failIO(run, "Cannot persist running state: \(error.localizedDescription)") }
                     self.publish(run)
+                    if request.isCancelled { self.cancel(run) }
                 } catch {
                     run.issue = error.localizedDescription
                     self.finish(run, code: nil, status: .failed)
                 }
-            } catch { self.notify(.rejected(error.localizedDescription)) }
+            } catch {
+                self.release(request)
+                self.notify(.rejected(error.localizedDescription))
+            }
         }
     }
 
     public func stop() {
+        requestLock.lock()
+        let request = self.request
+        request?.cancel()
+        requestLock.unlock()
+        guard let request else { return }
         queue.async {
-            guard let run = self.session else { return }
+            guard let run = self.session, run.request === request else { return }
             self.cancel(run)
         }
+    }
+
+    private func release(_ request: Request) {
+        requestLock.lock()
+        if self.request === request { self.request = nil }
+        requestLock.unlock()
     }
 
     private func cancel(_ run: Session) {
@@ -133,9 +175,12 @@ public final class ShellRunner {
             let count = buffer.withUnsafeMutableBytes { read(run.fd, $0.baseAddress, $0.count) }
             if count > 0 {
                 let data = Data(buffer.prefix(count))
-                if run.issue == nil {
+                if !run.logFailed {
                     do { try run.log?.write(contentsOf: data) }
-                    catch { failIO(run, "Cannot write full output log: \(error.localizedDescription)") }
+                    catch {
+                        run.logFailed = true
+                        failIO(run, "Cannot write full output log: \(error.localizedDescription)")
+                    }
                 }
                 run.preview.append(data)
                 if run.preview.count > RunStore.previewLimit {
@@ -214,6 +259,7 @@ public final class ShellRunner {
             run.record.error = "Cannot persist final state: \(error.localizedDescription)"
         }
         session = nil
+        release(run.request)
         publish(run)
     }
 
