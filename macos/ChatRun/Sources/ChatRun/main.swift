@@ -536,9 +536,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         input.editor.undoManager?.removeAllActions()
         input.editor.setSelectedRange(NSRange(location: 0, length: 0))
         input.editor.scrollRangeToVisible(NSRange(location: 0, length: 0))
-        clearResult()
         inspection = nil
         savedDraft = nil
+        clearResult()
         input.editor.isEditable = true
         rebuildHistory()
         captured = true
@@ -568,6 +568,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         updateActions()
         chooseButton.isEnabled = false
         createButton.isEnabled = false
+        chooseButton.isHidden = true
+        createButton.isHidden = true
         guard captured, !creating, !running, inspection == nil else { return }
         let script = input.editor.string
         highlightScript(script)
@@ -586,6 +588,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             let entry = headers.project.flatMap { projects[Context.alias($0)] }
             chooseButton.title = headers.project == nil ? "Choose Folder…" : (entry == nil ? "Register Project…" : "Choose Worktree…")
             chooseButton.isEnabled = true
+            chooseButton.isHidden = false
             footer.stringValue = "Resolving context…"
             let registry = projects
             let selected = chosen
@@ -600,6 +603,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         switch syntax {
                         case .success:
                             self.target = resolved
+                            if headers.project != nil { self.chooseButton.isEnabled = false }
                             let fingerprint = RunRecord.fingerprint(script: script, target: resolved)
                             if let previous = self.records.first(where: { !$0.status.active && $0.fingerprint == fingerprint }) {
                                 self.historyHint = self.lastRunDescription(previous)
@@ -703,27 +707,46 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             guard let self, response == .OK, let path = panel.url?.path, self.revision == token else { return }
             self.setBusy(true)
             self.contextQueue.async {
-                let remotes = Result { try Context.availableTrackingRemotes(project: entry, branch: branch) }
+                let remotes = Result { try Context.branchOptions(project: entry, branch: branch) }
                 DispatchQueue.main.async {
                     switch remotes {
                     case .failure(let error): self.setBusy(false); self.refreshContext(); self.presentError(error)
-                    case .success(let names):
+                    case .success(let options):
                         let alert = NSAlert()
                         alert.messageText = "Create Git worktree?"
                         alert.informativeText = "Project: \(name)\nBranch: \(branch)\nPath: \(path)\n\nThis changes Git state but does not run the clipboard script."
                         let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 26))
-                        if !names.isEmpty {
-                            picker.addItems(withTitles: names)
+                        if !options.localExists {
+                            if !options.remotes.isEmpty {
+                                picker.addItems(withTitles: options.remotes)
+                                alert.informativeText += "\nCreate a local tracking branch from the selected fetched remote."
+                            } else {
+                                guard !options.bases.isEmpty else {
+                                    self.setBusy(false); self.refreshContext()
+                                    self.presentError(ContextError("No base branch is available. Fetch or create a base branch first."))
+                                    return
+                                }
+                                picker.addItem(withTitle: "Choose base branch…")
+                                picker.addItems(withTitles: options.bases)
+                                picker.selectItem(at: 0)
+                                alert.informativeText += "\nCreate a new local branch from an explicitly chosen base."
+                            }
                             alert.accessoryView = picker
-                            alert.informativeText += "\nCreate a local tracking branch from the selected fetched remote."
                         }
                         alert.addButton(withTitle: "Create")
                         alert.addButton(withTitle: "Cancel")
                         alert.beginSheetModal(for: window) { response in
                             guard response == .alertFirstButtonReturn else { self.setBusy(false); self.refreshContext(); return }
-                            let remote = names.isEmpty ? nil : picker.titleOfSelectedItem
+                            let remote = options.remotes.isEmpty ? nil : picker.titleOfSelectedItem
+                            let needsBase = !options.localExists && options.remotes.isEmpty
+                            guard !needsBase || picker.indexOfSelectedItem > 0 else {
+                                self.setBusy(false); self.refreshContext()
+                                self.presentError(ContextError("Choose the base branch explicitly."))
+                                return
+                            }
+                            let base = needsBase ? picker.titleOfSelectedItem : nil
                             self.contextQueue.async {
-                                let result = Result { try Context.createWorktree(project: entry, headers: headers, destination: path, remote: remote) }
+                                let result = Result { try Context.createWorktree(project: entry, headers: headers, destination: path, remote: remote, baseRef: base) }
                                 DispatchQueue.main.async {
                                     self.setBusy(false)
                                     self.refreshContext()
@@ -829,7 +852,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private var displayedRecord: RunRecord? { inspection ?? currentRecord }
     private var canRun: Bool {
-        target != nil && runner != nil && !running && !creating && !rawCopyInProgress && inspection == nil
+        captured && target != nil && runner != nil && !running && !creating && !rawCopyInProgress && inspection == nil
     }
 
     private func updateActions() {
@@ -841,6 +864,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let canCopy = hasResult && runStore != nil && !running && !creating && !rawCopyInProgress
         copyButton.isEnabled = canCopy
         historyPicker.isEnabled = !running && !creating && !rawCopyInProgress && !records.isEmpty
+        chooseButton.isHidden = running || creating || inspection != nil || !chooseButton.isEnabled
+        createButton.isHidden = running || creating || inspection != nil || !createButton.isEnabled
         stopButton.isHidden = !running
         stopButton.isEnabled = running && activeRecord?.status != .cancelling
         for item in workspace?.toolbar?.items ?? [] {
@@ -848,6 +873,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             if item.itemIdentifier == captureID { item.isEnabled = !running && !creating && !rawCopyInProgress }
             if item.itemIdentifier == runID { item.isEnabled = runButton.isEnabled; item.label = runButton.title }
             if item.itemIdentifier == copyID { item.isEnabled = copyButton.isEnabled }
+            #if compiler(>=6.2)
+            if #available(macOS 26.0, *) {
+                if item.itemIdentifier == runID || item.itemIdentifier == copyID {
+                    let primary = (item.itemIdentifier == copyID && canCopy) || (item.itemIdentifier == runID && canRun && !canCopy)
+                    item.style = primary ? .prominent : .plain
+                    item.backgroundTintColor = primary ? .controlAccentColor : nil
+                }
+            }
+            #endif
         }
         if let runStoreError, !running, captured, target != nil {
             footer.stringValue = "Run storage unavailable: " + runStoreError
@@ -950,7 +984,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private func renderCurrentOutput() {
         let data = inspection == nil ? currentData : inspectionData
         let truncated = inspection == nil ? currentTruncated : inspectionTruncated
-        output.display(OutputAppearance.attributed(data, truncated: truncated, fontSize: CGFloat(fontSize)))
+        let text = NSMutableAttributedString(attributedString: OutputAppearance.attributed(data, truncated: truncated, fontSize: CGFloat(fontSize)))
+        if !running, let error = displayedRecord?.error {
+            text.append(NSAttributedString(string: "\n[runner error] " + error, attributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular),
+                .foregroundColor: NSColor.systemOrange
+            ]))
+        }
+        output.display(text)
     }
 
     private func updateStatus() {
@@ -1088,11 +1129,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         guard copyButton.isEnabled, let record = displayedRecord, let store = runStore else { return }
         let historical = inspection != nil
         rawCopyInProgress = true
+        input.editor.isEditable = false
         updateActions()
         contextQueue.async {
             let result = Result { try store.report(record) }
             DispatchQueue.main.async {
                 self.rawCopyInProgress = false
+                self.input.editor.isEditable = self.inspection == nil
                 switch result {
                 case .success(let report):
                     let pasteboard = NSPasteboard.general
@@ -1104,6 +1147,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     }
                     if historical { self.restoreDraft() }
                     else {
+                        self.pending?.cancel()
+                        self.revision += 1
                         self.clearResult()
                         self.captured = false
                         self.input.editor.string = ""
@@ -1127,15 +1172,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         rawCopyInProgress = true
         updateActions()
         contextQueue.async {
-            let result = Result { try store.rawOutput(record.id) }
+            let result = Result { String(decoding: try store.rawOutput(record.id), as: UTF8.self) }
             DispatchQueue.main.async {
                 self.rawCopyInProgress = false
                 self.updateActions()
                 switch result {
-                case .success(let data):
+                case .success(let text):
                     let pasteboard = NSPasteboard.general
                     pasteboard.clearContents()
-                    if !pasteboard.setString(String(decoding: data, as: UTF8.self), forType: .string) {
+                    if !pasteboard.setString(text, forType: .string) {
                         self.presentError(ContextError("Cannot copy raw output."))
                     }
                 case .failure(let error): self.presentError(error)
