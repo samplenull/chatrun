@@ -5,6 +5,9 @@
 #include <errno.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <sys/sysctl.h>
+#include <sys/proc.h>
+#include <stdlib.h>
 
 int cr_spawn(const char *cwd, const char *script, char *const envp[],
              pid_t *pid, int *read_fd) {
@@ -79,5 +82,35 @@ int cr_reap(pid_t pid, int *exit_code) {
     if (WIFEXITED(status)) *exit_code = WEXITSTATUS(status);
     else if (WIFSIGNALED(status)) *exit_code = 128 + WTERMSIG(status);
     else return EINVAL;
+    return 0;
+}
+
+
+int cr_group_is_dead(pid_t pgid) {
+    if (pgid <= 1) return 0;
+    int mib[] = { CTL_KERN, KERN_PROC, KERN_PROC_PGRP, pgid };
+    // The caller keeps the group leader unreaped to prevent PID reuse.
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        size_t size = 0;
+        if (sysctl(mib, 4, NULL, &size, NULL, 0) != 0) return 0;
+        if (size == 0) return 1;
+        if (size > 32 * 1024 * 1024) return 0;
+        size += 16 * sizeof(struct kinfo_proc);
+        struct kinfo_proc *processes = malloc(size);
+        if (!processes) return 0;
+        if (sysctl(mib, 4, processes, &size, NULL, 0) != 0) {
+            int error = errno;
+            free(processes);
+            if (error == ENOMEM) continue;
+            return 0;
+        }
+        if (size % sizeof(*processes) != 0) { free(processes); return 0; }
+        int dead = 1;
+        for (size_t i = 0; i < size / sizeof(*processes); ++i) {
+            if (processes[i].kp_proc.p_stat != SZOMB) { dead = 0; break; }
+        }
+        free(processes);
+        return dead;
+    }
     return 0;
 }
