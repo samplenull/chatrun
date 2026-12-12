@@ -1,0 +1,36 @@
+name: Native macOS
+on:
+  push:
+    branches: [feat/native-macos]
+    paths:
+      - 'macos/**'
+      - 'scripts/build-app.sh'
+      - 'scripts/install-app.sh'
+      - '.github/workflows/native-macos.yml'
+  pull_request:
+    paths:
+      - 'macos/**'
+      - 'scripts/build-app.sh'
+      - 'scripts/install-app.sh'
+      - '.github/workflows/native-macos.yml'
+permissions:
+  contents: read
+jobs:
+  dev:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Test Swift package
+        run: swift test --package-path macos/ChatRun
+      - name: Check shell scripts
+        run: bash -n scripts/build-app.sh scripts/install-app.sh
+      - name: Build signed Dev bundle
+        env:
+          SIGN_IDENTITY: '-'
+        run: bash scripts/build-app.sh --dev
+      - name: Verify Dev bundle
+        run: |
+          codesign --verify --strict build/ChatRunDev.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/ChatRunDev.app/Contents/Info.plist)" = com.samplenull.chatrun.dev
