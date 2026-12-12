@@ -306,15 +306,15 @@ def merge(a, b):
 def context_ui(state):
     cwd = state["current"]
     d = draft(state, cwd) if cwd else {"text": "", "revision": 0}
-    items = [{"text": "Choose a recent directory", "value": ""}]
-    items.extend({"text": p, "value": p} for p in state["drafts"] if p)
+    items = [{"text": "Choose a project…", "value": ""}]
+    items.extend({"text": Path(p).name + " — " + p, "value": p} for p in state["drafts"] if p)
     branch = git_branch(cwd)
     return response({
         "directory": {"text": cwd},
         "context": {"text": (cwd + ("  ·  Git: " + branch if branch else "")) if cwd else "No working directory selected"},
-        "recent": {"items": items},
+        "recent": {"items": items, "selected": cwd},
         "editor": {"text": d["text"]},
-    }, variables={"cwd": cwd, "revision": str(d["revision"]), "confirm": ""})
+    }, variables={"cwd": cwd, "revision": str(d["revision"]), "confirm": "", "dirty": "0"})
 
 
 def run_ui(state, ident, previous=""):
@@ -323,13 +323,13 @@ def run_ui(state, ident, previous=""):
         return response({"run_status": {"text": "No runs yet", "colour": "secondaryLabelColor"},
                          "output": {"text": ""}},
                         variables={"view_run": "", "signature": ""},
-                        pulse={"interval": 1 if active else 0})
+                        pulse={"interval": 1})
     path = run_dir(ident)
     m = metadata(path)
     stat = (path / "output.log").stat()
     signature = json.dumps([ident, m["status"], m.get("exit_code"), stat.st_size, stat.st_mtime_ns])
     extra = {"variables": {"view_run": ident, "signature": signature},
-             "pulse": {"interval": 1 if active else 0}}
+             "pulse": {"interval": 1}}
     if signature == previous:
         return extra
     text, size = tail(path)
@@ -337,7 +337,8 @@ def run_ui(state, ident, previous=""):
     info = m["status"].capitalize() + (" · Exit " + str(rc) if rc is not None else "")
     if "duration_seconds" in m:
         info += " · %.2fs" % m["duration_seconds"]
-    info += " · " + str(size) + " bytes · " + m["started_at"]
+    local_time = dt.datetime.fromisoformat(m["started_at"]).astimezone().strftime("%d %b, %H:%M:%S")
+    info += " · " + (str(size) + " B" if size < 1024 else "%.1f KiB" % (size / 1024)) + " · " + local_time
     if m.get("error"):
         info += " · " + m["error"]
     colour = {"succeeded": "systemGreenColor", "failed": "systemRedColor",
@@ -372,7 +373,21 @@ def execute(mode, args):
             ident = active or (runs[0]["id"] if runs else "")
             return merge(context_ui(state), run_ui(state, ident))
         if mode == "poll":
-            return run_ui(state, args[0].strip() or active, args[1])
+            result = run_ui(state, args[0].strip() or active, args[1])
+            # Only replace the editor when it has no unsaved user edits.
+            # A stale editor cannot submit against a newer stored revision.
+            if len(args) >= 5:
+                cwd, rev, dirty = args[2:5]
+                if cwd and cwd == state["current"]:
+                    d = draft(state, cwd)
+                    if str(d["revision"]) != rev:
+                        if dirty != "0":
+                            return merge(result, message("Draft updated outside this window. Copy unsaved edits before Refresh.", True))
+                        return merge(result, response(
+                            {"editor": {"text": d["text"]},
+                             "message": {"text": "Draft updated from clipboard.", "colour": "secondaryLabelColor"}},
+                            variables={"revision": str(d["revision"]), "confirm": "", "dirty": "0"}))
+            return result
         if mode == "switch":
             new, old, rev, text = args
             new = context_path(new)
@@ -389,7 +404,7 @@ def execute(mode, args):
             d = save_draft(state, cwd, rev, text)
             if mode == "save":
                 persist(state)
-                return merge(message("Draft saved."), {"variables": {"revision": str(d["revision"])}})
+                return merge(message(""), {"variables": {"revision": str(d["revision"]), "dirty": "0", "confirm": ""}})
             if mode == "append":
                 append_text(d, clipboard())
                 persist(state)
@@ -409,11 +424,11 @@ def execute(mode, args):
             if match and args[3] != fp:
                 persist(state)
                 return merge(message("Already run on " + match["started_at"] + ". Press Run again to confirm.", True),
-                             {"variables": {"confirm": fp, "revision": str(d["revision"])}})
+                             {"variables": {"confirm": fp, "revision": str(d["revision"]), "dirty": "0"}})
             ident = submit(state, cwd, text)
             d.update(text="", revision=d["revision"] + 1)
             persist(state)
-            return merge(merge(context_ui(state), run_ui(state, ident)), message("Run submitted."))
+            return merge(merge(context_ui(state), run_ui(state, ident)), message(""))
         if mode == "cancel":
             ident = args[0].strip()
             if not active or ident != active:
@@ -430,7 +445,7 @@ def execute(mode, args):
             index = ids.index(current) if current in ids else 0
             index = max(0, min(len(ids) - 1, index + (1 if mode == "older" else -1)))
             return run_ui(state, ids[index])
-        if mode in {"copy-report", "copy-full", "reveal"}:
+        if mode in {"copy-report", "copy-close", "copy-full", "reveal"}:
             path = run_dir(args[0].strip())
             if mode == "reveal":
                 subprocess.run(["/usr/bin/open", "-R", str(path / "output.log")], check=True)
@@ -446,7 +461,7 @@ def execute(mode, args):
                       "\n\n[script]\n" + (path / "script.sh").read_text(encoding="utf-8") +
                       "\n\n[output]\n" + output)
             subprocess.run(["/usr/bin/pbcopy"], input=report.encode("utf-8"), check=True, timeout=10)
-            return message("Report copied.")
+            return merge(message("Report copied."), {"finish": {}}) if mode == "copy-close" else message("Report copied.")
         raise UserError("Unknown action: " + mode)
 
 
