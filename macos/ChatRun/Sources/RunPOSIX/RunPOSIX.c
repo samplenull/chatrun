@@ -10,6 +10,14 @@ int cr_spawn(const char *cwd, const char *script, char *const envp[],
              pid_t *pid, int *read_fd) {
     int fds[2], rc;
     if (pipe(fds) != 0) return errno;
+    // Standard descriptors may be closed when launched from a GUI.
+    for (int i = 0; i < 2; ++i) {
+        if (fds[i] < 3) {
+            int replacement = fcntl(fds[i], F_DUPFD_CLOEXEC, 3);
+            if (replacement < 0) { rc = errno; goto close_pipe; }
+            close(fds[i]); fds[i] = replacement;
+        }
+    }
     // Keep the pipe private and make only the reading end nonblocking.
     if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) < 0 ||
         fcntl(fds[1], F_SETFD, FD_CLOEXEC) < 0 ||
@@ -28,8 +36,11 @@ int cr_spawn(const char *cwd, const char *script, char *const envp[],
     sigaddset(&defaults, SIGTERM);
     sigaddset(&defaults, SIGINT);
     sigaddset(&defaults, SIGHUP);
-    if ((rc = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP |
-            POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF))) goto destroy_attr;
+    short flags = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF;
+#ifdef POSIX_SPAWN_CLOEXEC_DEFAULT
+    flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
+#endif
+    if ((rc = posix_spawnattr_setflags(&attr, flags))) goto destroy_attr;
     if ((rc = posix_spawnattr_setpgroup(&attr, 0))) goto destroy_attr;
     if ((rc = posix_spawnattr_setsigmask(&attr, &empty))) goto destroy_attr;
     if ((rc = posix_spawnattr_setsigdefault(&attr, &defaults))) goto destroy_attr;
