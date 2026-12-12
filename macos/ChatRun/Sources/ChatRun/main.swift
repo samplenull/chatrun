@@ -600,6 +600,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         motion = lab
         output.motion = lab
         lab.observe(window)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(motionPreferenceChanged),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         lab.onSample = { [weak self] in self?.loadSample() }
         lastRunLabel.textColor = .secondaryLabelColor
         #endif
@@ -651,6 +653,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         defer { modalDepth -= 1 }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -5), in: sender)
         hideAfterFocusLoss()
+    }
+
+    @objc private func motionPreferenceChanged() {
+        updateStatus()
+        updateElapsedTimer()
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) { updateElapsedTimer() }
@@ -1393,8 +1400,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             statusSurface.statusColor = color
             statusGlyph.contentTintColor = color
         }
+        #if MOTION_LAB
+        let spin = running && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !spin { statusGlyph.image = WorkspaceAppearance.symbol(symbol, size: 12) }
+        statusGlyph.isHidden = spin
+        #else
         if !running || statusGlyph.image == nil { statusGlyph.image = WorkspaceAppearance.symbol(symbol, size: 12) }
         statusGlyph.isHidden = running
+        #endif
     }
 
     private func durationLabel(_ duration: TimeInterval) -> String {
@@ -1411,10 +1424,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         #else
         let visible = running && workspace?.isVisible == true
         #endif
+        #if MOTION_LAB
+        let spin = visible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        spinner.isHidden = !spin
+        statusGlyph.isHidden = spin
+        if spin { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        #else
         spinner.isHidden = !visible
         statusGlyph.isHidden = running
+        if visible { spinner.startAnimation(nil) }
+        #endif
         if visible {
-            spinner.startAnimation(nil)
             if elapsedTimer == nil {
                 elapsedTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.updateStatus() }
             }
@@ -1651,6 +1671,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     func applicationWillTerminate(_ notification: Notification) {
         compactTask?.cancel()
         elapsedTimer?.invalidate()
+        #if MOTION_LAB
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        #endif
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
     }
 

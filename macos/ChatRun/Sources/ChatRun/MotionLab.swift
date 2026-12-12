@@ -340,7 +340,8 @@ final class MotionLab: NSObject {
         let value = storage.string as NSString
         let end = storage.length - (value.character(at: storage.length - 1) == 10 ? 1 : 0)
         guard end > 0 else { return }
-        let pos = output.firstRect(forCharacterRange: NSRange(location: end - 1, length: 0), actualRange: nil)
+        let last = value.rangeOfComposedCharacterSequence(at: end - 1)
+        let pos = output.firstRect(forCharacterRange: last, actualRange: nil)
         let row = right.convert(window.convertFromScreen(pos), from: nil)
         paint(row: row, height: height, preview: false)
     }
@@ -382,7 +383,11 @@ final class MotionLab: NSObject {
             guard value.length > 0 else { return }
             let end = value.length - (value.character(at: value.length - 1) == 10 ? 1 : 0)
             guard end > 0 else { return }
-            let range = value.lineRange(for: NSRange(location: end - 1, length: 0))
+            // Search no further back than the maximum eligible glyph run.
+            let tail = NSRange(location: max(0, end - 129), length: min(end, 129))
+            let newline = value.range(of: "\n", options: .backwards, range: tail)
+            let range = newline.location == NSNotFound ? tail :
+                NSRange(location: NSMaxRange(newline), length: end - NSMaxRange(newline))
             let count = end - range.location
             guard count > 0, count <= 128, let font = output.font else { return }
             let string = value.substring(with: NSRange(location: range.location, length: count))
