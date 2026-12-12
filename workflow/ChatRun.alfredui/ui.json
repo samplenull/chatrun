@@ -489,9 +489,28 @@
                   "type": "view",
                   "layout": "flex",
                   "cols": 3,
-                  "rows": 1,
+                  "rows": 2,
                   "spacing": 8,
                   "components": [
+                    {
+                      "type": "label",
+                      "id": "last_run",
+                      "text": "",
+                      "hidden": true,
+                      "font": {
+                        "size": 12
+                      },
+                      "colour": "#9BAFC7",
+                      "linebreak": "truncatetail",
+                      "constraints": {
+                        "grid": {
+                          "col": 0,
+                          "row": 0,
+                          "colspan": 3,
+                          "colweight": 1
+                        }
+                      }
+                    },
                     {
                       "type": "button",
                       "id": "clear",
@@ -522,7 +541,7 @@
                       "constraints": {
                         "grid": {
                           "col": 0,
-                          "row": 0,
+                          "row": 1,
                           "colweight": 0,
                           "rowweight": 0
                         }
@@ -533,7 +552,7 @@
                       "constraints": {
                         "grid": {
                           "col": 1,
-                          "row": 0,
+                          "row": 1,
                           "colweight": 1,
                           "rowweight": 0
                         }
@@ -571,7 +590,7 @@
                       "constraints": {
                         "grid": {
                           "col": 2,
-                          "row": 0,
+                          "row": 1,
                           "colweight": 0,
                           "rowweight": 0
                         }
