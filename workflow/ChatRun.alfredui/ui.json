@@ -931,7 +931,7 @@
                     "src": "/usr/bin/python3",
                     "args": [
                       "runner.py",
-                      "copy-close",
+                      "copy-on-return",
                       "{var:view_run}",
                       "{var:inspection}"
                     ]
