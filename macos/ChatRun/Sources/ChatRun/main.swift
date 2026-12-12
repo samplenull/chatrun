@@ -84,7 +84,8 @@ private struct PaneHeading: View {
 }
 
 private final class Pane: NSViewController {
-    let editor = NSTextView()
+    private let scroll = NSTextView.scrollableTextView()
+    var editor: NSTextView { scroll.documentView as! NSTextView }
     let heading: String
     let detail: String
     let editable: Bool
@@ -100,24 +101,23 @@ private final class Pane: NSViewController {
     override func loadView() {
         let root = NSView()
         let header = NSHostingView(rootView: PaneHeading(title: heading, detail: detail))
-        let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
         scroll.drawsBackground = false
-        editor.frame = NSRect(origin: .zero, size: NSSize(width: 400, height: 300))
         editor.minSize = .zero
         editor.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         editor.isVerticallyResizable = true
         editor.isHorizontallyResizable = false
         editor.autoresizingMask = [.width]
         editor.textContainer?.widthTracksTextView = true
-        editor.textContainer?.containerSize = NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude)
+        editor.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
         editor.textContainerInset = NSSize(width: 10, height: 10)
         editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         editor.textColor = .labelColor
         editor.insertionPointColor = .labelColor
-        editor.drawsBackground = false
+        editor.drawsBackground = true
+        editor.backgroundColor = .textBackgroundColor
         editor.isRichText = false
         editor.importsGraphics = false
         editor.isEditable = editable
@@ -131,7 +131,6 @@ private final class Pane: NSViewController {
         editor.isGrammarCheckingEnabled = false
         editor.isAutomaticTextCompletionEnabled = false
         editor.allowsUndo = editable
-        scroll.documentView = editor
         let surface = NSVisualEffectView()
         surface.material = .contentBackground
         surface.blendingMode = .withinWindow
@@ -158,15 +157,43 @@ private final class Pane: NSViewController {
     }
 }
 
+private enum Appearance: Int, CaseIterable {
+    case system, light, dark
+    var title: String { ["System", "Light", "Dark"][rawValue] }
+    var value: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
 private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate {
     private let hotKey = HotKey()
     private var shortcut: Shortcut?
     private var statusItem: NSStatusItem!
     private var workspace: WorkspaceWindow?
     private var previousApp: NSRunningApplication?
-    private let input = Pane("Input", detail: "Editable clipboard", editable: true)
-    private let output = Pane("Output", detail: "Runner not connected", editable: false)
+    private let input = Pane("Input", detail: "", editable: true)
+    private let output = Pane("Output", detail: "Execution not connected", editable: false)
     private let footer = NSTextField(labelWithString: "Capture a shell snippet to begin.")
+    private let chooseButton = NSButton(title: "Choose Folder…", target: nil, action: nil)
+    private let createButton = NSButton(title: "Create Worktree…", target: nil, action: nil)
+    private let contextQueue = DispatchQueue(label: "chatrun.context", qos: .userInitiated)
+    private var projects: [String: Project] = [:]
+    private var registryError: String?
+    private var chosen: String?
+    private var target: Target?
+    private var lastHeaders: Headers?
+    private var pending: DispatchWorkItem?
+    private var revision = 0
+    private var creating = false
+    private var appearance: Appearance = .system
+    private var store: ProjectStore {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return ProjectStore(directory: base.appendingPathComponent(appTitle, isDirectory: true))
+    }
     private var captured = false
     private var clipboardError: String?
     private var keyMonitor: Any?
@@ -175,6 +202,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        appearance = Appearance(rawValue: UserDefaults.standard.integer(forKey: "appearance")) ?? .system
+        NSApp.appearance = appearance.value
+        do { projects = try store.load() } catch { registryError = error.localizedDescription }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = NSImage(systemSymbolName: "terminal", accessibilityDescription: appTitle)
         if isDev {
@@ -216,6 +246,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         shortcuts.submenu = choices
         menu.addItem(shortcuts)
+        let appearanceItem = NSMenuItem(title: "Appearance", action: nil, keyEquivalent: "")
+        let appearances = NSMenu()
+        for choice in Appearance.allCases {
+            let option = item(choice.title, #selector(changeAppearance(_:)))
+            option.tag = choice.rawValue
+            option.state = appearance == choice ? .on : .off
+            appearances.addItem(option)
+        }
+        appearanceItem.submenu = appearances
+        menu.addItem(appearanceItem)
         if shortcut == nil {
             let message = NSMenuItem(title: "Shortcut unavailable", action: nil, keyEquivalent: "")
             message.isEnabled = false
@@ -225,6 +265,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         menu.addItem(item("About \(appTitle)", #selector(showAbout(_:))))
         menu.addItem(item("Quit \(appTitle)", #selector(quit(_:)), key: "q"))
         statusItem.menu = menu
+    }
+
+    @objc private func changeAppearance(_ sender: NSMenuItem) {
+        guard let choice = Appearance(rawValue: sender.tag) else { return }
+        appearance = choice
+        UserDefaults.standard.set(choice.rawValue, forKey: "appearance")
+        NSApp.appearance = choice.value
+        rebuildMenu()
     }
 
     @objc private func changeShortcut(_ sender: NSMenuItem) {
@@ -245,7 +293,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func makeWindow() -> WorkspaceWindow {
-        let window = WorkspaceWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 550),
+        let window = WorkspaceWindow(contentRect: NSRect(x: 0, y: 0, width: 880, height: 500),
                                      styleMask: [.titled, .closable, .resizable, .miniaturizable],
                                      backing: .buffered, defer: false)
         window.title = appTitle
@@ -280,15 +328,31 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         footer.lineBreakMode = .byTruncatingMiddle
         footer.setAccessibilityLabel("Input context and validation")
         background.addSubview(splitContent)
-        background.addSubview(footer)
+        chooseButton.target = self
+        chooseButton.action = #selector(chooseFolder(_:))
+        createButton.target = self
+        createButton.action = #selector(createWorktree(_:))
+        for button in [chooseButton, createButton] {
+            button.bezelStyle = .rounded
+            button.controlSize = .small
+            button.isEnabled = false
+            button.setContentHuggingPriority(.required, for: .horizontal)
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        let bar = NSStackView(views: [footer, chooseButton, createButton])
+        bar.orientation = .horizontal
+        bar.alignment = .centerY
+        bar.spacing = 8
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        background.addSubview(bar)
         NSLayoutConstraint.activate([
             splitContent.topAnchor.constraint(equalTo: background.topAnchor),
             splitContent.leadingAnchor.constraint(equalTo: background.leadingAnchor),
             splitContent.trailingAnchor.constraint(equalTo: background.trailingAnchor),
-            splitContent.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -8),
-            footer.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
-            footer.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -14),
-            footer.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -10)
+            splitContent.bottomAnchor.constraint(equalTo: bar.topAnchor, constant: -8),
+            bar.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
+            bar.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -14),
+            bar.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -10)
         ])
         window.contentViewController = controller
         window.setFrameAutosaveName("WorkspaceWindow")
@@ -317,6 +381,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func capture(_ sender: Any?) {
+        if creating { showWorkspace(); return }
         let snapshot = NSPasteboard.general.string(forType: .string)
         showWorkspace()
         clipboardError = snapshot == nil ? "Clipboard has no readable text." : nil
@@ -326,6 +391,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         input.editor.scrollRangeToVisible(NSRange(location: 0, length: 0))
         output.editor.string = ""
         captured = true
+        chosen = nil
+        lastHeaders = nil
         refreshContext()
     }
 
@@ -338,7 +405,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func refreshContext() {
-        guard captured else { return }
+        pending?.cancel()
+        revision += 1
+        let token = revision
+        target = nil
+        chooseButton.isEnabled = false
+        createButton.isEnabled = false
+        guard captured, !creating else { return }
         let script = input.editor.string
         if let clipboardError { footer.stringValue = clipboardError; return }
         guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -347,14 +420,154 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         guard script.utf8.count <= 60 * 1024 else {
             footer.stringValue = "Input exceeds 60 KiB."; return
         }
+        if let registryError { footer.stringValue = "Project registry unavailable: " + registryError; return }
         do {
             let headers = try Headers.parse(script)
-            let parts = [headers.project.map { "Project: " + $0 },
-                         headers.worktree.map { "Worktree: " + $0 },
-                         headers.branch.map { "Branch: " + $0 }].compactMap { $0 }
-            footer.stringValue = parts.isEmpty ? "No project header · Execution not available in this build."
-                : parts.joined(separator: "  ·  ") + "  ·  Unresolved"
+            if lastHeaders != headers { chosen = nil }
+            lastHeaders = headers
+            let entry = headers.project.flatMap { projects[Context.alias($0)] }
+            chooseButton.title = headers.project == nil ? "Choose Folder…" : (entry == nil ? "Register Project…" : "Choose Worktree…")
+            chooseButton.isEnabled = true
+            footer.stringValue = "Resolving context…"
+            let registry = projects
+            let selected = chosen
+            let work = DispatchWorkItem { [weak self] in
+                let result = Result { try Context.resolve(headers, projects: registry, chosen: selected) }
+                DispatchQueue.main.async {
+                    guard let self, self.revision == token, !self.creating else { return }
+                    switch result {
+                    case .success(let resolved):
+                        self.target = resolved
+                        let label = [headers.project, resolved.path, resolved.branch].compactMap { $0 }.joined(separator: "  ·  ")
+                        self.footer.stringValue = [Context.formatWarning(script), label].compactMap { $0 }.joined(separator: "  ·  ")
+                        self.footer.toolTip = self.footer.stringValue
+                    case .failure(let error):
+                        self.footer.stringValue = error.localizedDescription
+                        self.footer.toolTip = error.localizedDescription
+                        self.createButton.isEnabled = entry?.common != nil && headers.branch != nil
+                    }
+                }
+            }
+            pending = work
+            contextQueue.asyncAfter(deadline: .now() + 0.18, execute: work)
         } catch { footer.stringValue = error.localizedDescription }
+    }
+
+    @objc private func chooseFolder(_ sender: Any?) {
+        guard !creating, let headers = try? Headers.parse(input.editor.string), let window = workspace else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        let existing = headers.project.flatMap { projects[Context.alias($0)] }
+        if let existing { panel.directoryURL = URL(fileURLWithPath: existing.root) }
+        let token = revision
+        panel.beginSheetModal(for: window) { [weak self] result in
+            guard let self, result == .OK, let path = panel.url?.path, self.revision == token else { return }
+            self.setBusy(true)
+            let registry = self.projects
+            let store = self.store
+            self.contextQueue.async {
+                let result = Result { () -> ([String: Project], String) in
+                    let directory = try Context.directory(path)
+                    var updated = registry
+                    if let name = headers.project {
+                        let key = Context.alias(name)
+                        if let existing {
+                            let resolved = try Context.resolve(headers, projects: registry, chosen: directory)
+                            guard resolved.path == directory else { throw ContextError("Chosen directory does not match registered project and headers.") }
+                            guard existing.common == resolved.common else { throw ContextError("Repository identity mismatch.") }
+                        } else {
+                            updated[key] = try Context.register(name: name, selected: directory)
+                            try store.save(updated)
+                        }
+                    }
+                    return (updated, directory)
+                }
+                DispatchQueue.main.async {
+                    self.setBusy(false)
+                    switch result {
+                    case .success(let (updated, directory)):
+                        self.projects = updated
+                        self.chosen = directory
+                        self.refreshContext()
+                    case .failure(let error):
+                        self.refreshContext()
+                        self.presentError(error)
+                    }
+                }
+            }
+        }
+    }
+
+    @objc private func createWorktree(_ sender: Any?) {
+        guard !creating, let headers = try? Headers.parse(input.editor.string),
+              let name = headers.project, let branch = headers.branch,
+              let entry = projects[Context.alias(name)], let window = workspace else { return }
+        let panel = NSSavePanel()
+        panel.title = "New Git Worktree"
+        panel.prompt = "Choose Path"
+        panel.canCreateDirectories = true
+        let root = URL(fileURLWithPath: entry.root)
+        if let wanted = headers.worktree, wanted.hasPrefix("/") || wanted.hasPrefix("~/") {
+            let url = URL(fileURLWithPath: (wanted as NSString).expandingTildeInPath)
+            panel.directoryURL = url.deletingLastPathComponent()
+            panel.nameFieldStringValue = url.lastPathComponent
+        } else {
+            panel.directoryURL = root.deletingLastPathComponent()
+            panel.nameFieldStringValue = headers.worktree ?? root.lastPathComponent + "-" + branch.replacingOccurrences(of: "/", with: "-")
+        }
+        let token = revision
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .OK, let path = panel.url?.path, self.revision == token else { return }
+            self.setBusy(true)
+            self.contextQueue.async {
+                let remotes = Result { try Context.availableTrackingRemotes(project: entry, branch: branch) }
+                DispatchQueue.main.async {
+                    switch remotes {
+                    case .failure(let error): self.setBusy(false); self.refreshContext(); self.presentError(error)
+                    case .success(let names):
+                        let alert = NSAlert()
+                        alert.messageText = "Create Git worktree?"
+                        alert.informativeText = "Project: \(name)\nBranch: \(branch)\nPath: \(path)\n\nThis changes Git state but does not run the clipboard script."
+                        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 26))
+                        if !names.isEmpty {
+                            picker.addItems(withTitles: names)
+                            alert.accessoryView = picker
+                            alert.informativeText += "\nCreate a local tracking branch from the selected fetched remote."
+                        }
+                        alert.addButton(withTitle: "Create")
+                        alert.addButton(withTitle: "Cancel")
+                        alert.beginSheetModal(for: window) { response in
+                            guard response == .alertFirstButtonReturn else { self.setBusy(false); self.refreshContext(); return }
+                            let remote = names.isEmpty ? nil : picker.titleOfSelectedItem
+                            self.contextQueue.async {
+                                let result = Result { try Context.createWorktree(project: entry, headers: headers, destination: path, remote: remote) }
+                                DispatchQueue.main.async {
+                                    self.setBusy(false)
+                                    self.refreshContext()
+                                    if case .failure(let error) = result { self.presentError(error) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func setBusy(_ busy: Bool) {
+        creating = busy
+        input.editor.isEditable = !busy
+        chooseButton.isEnabled = false
+        createButton.isEnabled = false
+        if busy { footer.stringValue = "Updating project context…" }
+    }
+
+    private func presentError(_ error: Error) {
+        guard let workspace else { return }
+        let alert = NSAlert(error: error)
+        alert.beginSheetModal(for: workspace)
     }
 
     private func dismiss() {
@@ -380,6 +593,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             .version: build,
             .credits: NSAttributedString(string: "Git: \(revision)\nBuilt: \(time)\nNative UI foundation — execution not connected.")
         ])
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        creating ? .terminateCancel : .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {
