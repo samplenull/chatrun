@@ -728,22 +728,42 @@
                       }
                     },
                     {
-                      "type": "label",
-                      "id": "run_detail",
-                      "text": "Output will appear here",
-                      "font": {
-                        "size": 13,
-                        "weight": "medium"
-                      },
-                      "colour": "#9BAFC7",
-                      "linebreak": "truncatetail",
+                      "type": "view",
+                      "layout": "stack",
                       "constraints": {
                         "region": "centre",
                         "size": {
                           "height": 19
+                        }
+                      },
+                      "components": [
+                        {
+                          "type": "label",
+                          "id": "run_detail",
+                          "text": "Output will appear here",
+                          "font": {
+                            "size": 13,
+                            "weight": "medium"
+                          },
+                          "colour": "#9BAFC7",
+                          "linebreak": "truncatetail",
+                          "constraints": {
+                            "position": "left"
+                          }
                         },
-                        "position": "left"
-                      }
+                        {
+                          "type": "label",
+                          "id": "run_context",
+                          "text": "",
+                          "font": {
+                            "size": 11
+                          },
+                          "colour": "#9BAFC7",
+                          "linebreak": "truncatemiddle",
+                          "constraints": {},
+                          "hidden": true
+                        }
+                      ]
                     }
                   ],
                   "constraints": {
@@ -754,34 +774,9 @@
                   }
                 },
                 {
-                  "type": "view",
-                  "layout": "stack",
-                  "components": [
-                    {
-                      "type": "webkitview",
-                      "id": "output",
-                      "text": "<!doctype html><html><body style=\"margin:0;background:#101620\"></body></html>",
-                      "constraints": {
-                        "region": "centre",
-                        "size": {
-                          "width": 320,
-                          "height": 220
-                        }
-                      }
-                    },
-                    {
-                      "type": "label",
-                      "id": "run_context",
-                      "text": "",
-                      "font": {
-                        "size": 11
-                      },
-                      "colour": "#9BAFC7",
-                      "linebreak": "truncatemiddle",
-                      "constraints": {},
-                      "hidden": true
-                    }
-                  ],
+                  "type": "webkitview",
+                  "id": "output",
+                  "text": "<!doctype html><html><body style=\"margin:0;background:#101620\"></body></html>",
                   "constraints": {
                     "region": "centre",
                     "size": {
