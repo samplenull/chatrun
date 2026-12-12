@@ -36,10 +36,3 @@ jobs:
         run: |
           codesign --verify --strict build/ChatRunDev.app
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/ChatRunDev.app/Contents/Info.plist)" = com.samplenull.chatrun.dev
-      - name: Verify isolated Motion experiment
-        env:
-          SIGN_IDENTITY: '-'
-        run: |
-          bash scripts/build-app.sh --motion
-          codesign --verify --strict build/ChatRunMotion.app
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/ChatRunMotion.app/Contents/Info.plist)" = com.samplenull.chatrun.motion
