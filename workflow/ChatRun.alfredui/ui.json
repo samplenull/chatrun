@@ -1,0 +1,488 @@
+{
+  "bundleid": "com.samplenull.chatrun",
+  "log": {
+    "level": "error",
+    "internal": true
+  },
+  "variablesconfig": {
+    "cwd": {
+      "default": ""
+    },
+    "revision": {
+      "default": "0"
+    },
+    "view_run": {
+      "default": ""
+    },
+    "signature": {
+      "default": ""
+    },
+    "confirm": {
+      "default": ""
+    }
+  },
+  "pulse": {
+    "src": "/usr/bin/python3",
+    "args": [
+      "runner.py",
+      "poll",
+      "{var:view_run}",
+      "{var:signature}"
+    ],
+    "interval": 0,
+    "intervalmode": "delay"
+  },
+  "window": {
+    "title": "ChatRun",
+    "padding": 16,
+    "size": {
+      "width": 900,
+      "height": 790
+    },
+    "minsize": {
+      "width": 820,
+      "height": 720
+    },
+    "frameautosave": true,
+    "root": {
+      "type": "view",
+      "layout": "inline",
+      "direction": "vertical",
+      "spacing": 10,
+      "events": [
+        {
+          "triggers": "launched",
+          "action": {
+            "type": "script",
+            "src": "/usr/bin/python3",
+            "args": [
+              "runner.py",
+              "load"
+            ]
+          }
+        }
+      ],
+      "components": [
+        {
+          "type": "label",
+          "id": "context",
+          "text": "Select a working directory",
+          "constraints": {
+            "stretch": "horizontal"
+          }
+        },
+        {
+          "type": "view",
+          "layout": "inline",
+          "direction": "horizontal",
+          "spacing": 8,
+          "constraints": {
+            "stretch": "horizontal"
+          },
+          "components": [
+            {
+              "type": "textfield",
+              "id": "directory",
+              "placeholder": "/absolute/path or ~/Projects/project",
+              "constraints": {
+                "stretch": "horizontal"
+              }
+            },
+            {
+              "type": "button",
+              "id": "use_directory",
+              "text": "Use directory",
+              "events": [
+                {
+                  "triggers": "actioned",
+                  "action": {
+                    "type": "script",
+                    "src": "/usr/bin/python3",
+                    "args": [
+                      "runner.py",
+                      "switch",
+                      "{value:directory.text}",
+                      "{var:cwd}",
+                      "{var:revision}",
+                      "{value:editor.text}"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "view",
+          "layout": "inline",
+          "direction": "horizontal",
+          "spacing": 8,
+          "constraints": {
+            "stretch": "horizontal"
+          },
+          "components": [
+            {
+              "type": "picker",
+              "id": "recent",
+              "items": [
+                {
+                  "text": "Choose a recent directory",
+                  "value": ""
+                }
+              ],
+              "constraints": {
+                "stretch": "horizontal"
+              }
+            },
+            {
+              "type": "button",
+              "id": "use_recent",
+              "text": "Use recent",
+              "events": [
+                {
+                  "triggers": "actioned",
+                  "action": {
+                    "type": "script",
+                    "src": "/usr/bin/python3",
+                    "args": [
+                      "runner.py",
+                      "switch",
+                      "{value:recent.selected.value}",
+                      "{var:cwd}",
+                      "{var:revision}",
+                      "{value:editor.text}"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "label",
+          "id": "editor_label",
+          "text": "Draft · append clipboard blocks, review before running",
+          "constraints": {
+            "stretch": "horizontal"
+          }
+        },
+        {
+          "type": "textarea",
+          "id": "editor",
+          "text": "",
+          "editable": true,
+          "selectable": true,
+          "disableallsubstitutions": true,
+          "bordertype": "solid",
+          "font": {
+            "name": "Menlo",
+            "size": 12
+          },
+          "behaviour": {
+            "mode": "replace",
+            "scroll": "none"
+          },
+          "constraints": {
+            "stretch": "horizontal",
+            "size": {
+              "width": 780,
+              "height": 190
+            }
+          }
+        },
+        {
+          "type": "view",
+          "layout": "inline",
+          "direction": "horizontal",
+          "spacing": 8,
+          "constraints": {
+            "stretch": "horizontal"
+          },
+          "components": [
+            {
+              "type": "button",
+              "id": "append",
+              "text": "Append clipboard",
+              "shortcut": "⌘⇧V",
+              "events": [
+                {
+                  "triggers": "actioned",
+                  "action": {
+                    "type": "script",
+                    "src": "/usr/bin/python3",
+                    "args": [
+                      "runner.py",
+                      "append",
+                      "{var:cwd}",
+                      "{var:revision}",
+                      "{value:editor.text}"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "type": "button",
+              "id": "save",
+              "text": "Save draft",
+              "shortcut": "⌘S",
+              "events": [
+                {
+                  "triggers": "actioned",
+                  "action": {
+                    "type": "script",
+                    "src": "/usr/bin/python3",
+                    "args": [
+                      "runner.py",
+                      "save",
+                      "{var:cwd}",
+                      "{var:revision}",
+                      "{value:editor.text}"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "type": "button",
+              "id": "reload",
+              "text": "Reload",
+              "events": [
+                {
+                  "triggers": "actioned",
+                  "action": {
+                    "type": "script",
+                    "src": "/usr/bin/python3",
+                    "args": [
+                      "runner.py",
+                      "load"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "type": "button",
+              "id": "clear",
+              "text": "Clear draft",
+              "events": [
+                {
+                  "triggers": "actioned",
+                  "action": {
+                    "type": "script",
+                    "src": "/usr/bin/python3",
+                    "args": [
+                      "runner.py",
+                      "clear",
+                      "{var:cwd}",
+                      "{var:revision}",
+                      "{value:editor.text}"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "type": "button",
+              "id": "run",
+              "text": "Run",
+              "shortcut": "⌘↩",
+              "events": [
+                {
+                  "triggers": "actioned",
+                  "action": {
+                    "type": "script",
+                    "src": "/usr/bin/python3",
+                    "args": [
+                      "runner.py",
+                      "start",
+                      "{var:cwd}",
+                      "{var:revision}",
+                      "{value:editor.text}",
+                      "{var:confirm}",
+                      "{value:directory.text}"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "label",
+          "id": "message",
+          "text": "Choose a directory to begin.",
+          "constraints": {
+            "stretch": "horizontal"
+          }
+        },
+        {
+          "type": "label",
+          "id": "run_context",
+          "text": "",
+          "constraints": {
+            "stretch": "horizontal"
+          }
+        },
+        {
+          "type": "label",
+          "id": "run_status",
+          "text": "No runs yet",
+          "constraints": {
+            "stretch": "horizontal"
+          }
+        },
+        {
+          "type": "textarea",
+          "id": "output",
+          "text": "",
+          "editable": false,
+          "selectable": true,
+          "disableallsubstitutions": true,
+          "bordertype": "solid",
+          "font": {
+            "name": "Menlo",
+            "size": 12
+          },
+          "behaviour": {
+            "mode": "replace",
+            "scroll": "end"
+          },
+          "constraints": {
+            "stretch": "horizontal",
+            "size": {
+              "width": 780,
+              "height": 220
+            }
+          }
+        },
+        {
+          "type": "view",
+          "layout": "inline",
+          "direction": "horizontal",
+          "spacing": 8,
+          "constraints": {
+            "stretch": "horizontal"
+          },
+          "components": [
+            {
+              "type": "button",
+              "id": "older",
+              "text": "Older",
+              "events": [
+                {
+                  "triggers": "actioned",
+                  "action": {
+                    "type": "script",
+                    "src": "/usr/bin/python3",
+                    "args": [
+                      "runner.py",
+                      "older",
+                      "{var:view_run}"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "type": "button",
+              "id": "newer",
+              "text": "Newer",
+              "events": [
+                {
+                  "triggers": "actioned",
+                  "action": {
+                    "type": "script",
+                    "src": "/usr/bin/python3",
+                    "args": [
+                      "runner.py",
+                      "newer",
+                      "{var:view_run}"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "type": "button",
+              "id": "cancel",
+              "text": "Cancel run",
+              "shortcut": "⌘.",
+              "events": [
+                {
+                  "triggers": "actioned",
+                  "action": {
+                    "type": "script",
+                    "src": "/usr/bin/python3",
+                    "args": [
+                      "runner.py",
+                      "cancel",
+                      "{var:view_run}"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "type": "button",
+              "id": "copy_report",
+              "text": "Copy report",
+              "events": [
+                {
+                  "triggers": "actioned",
+                  "action": {
+                    "type": "script",
+                    "src": "/usr/bin/python3",
+                    "args": [
+                      "runner.py",
+                      "copy-report",
+                      "{var:view_run}"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "type": "button",
+              "id": "copy_full",
+              "text": "Copy output",
+              "events": [
+                {
+                  "triggers": "actioned",
+                  "action": {
+                    "type": "script",
+                    "src": "/usr/bin/python3",
+                    "args": [
+                      "runner.py",
+                      "copy-full",
+                      "{var:view_run}"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "type": "button",
+              "id": "reveal",
+              "text": "Reveal log",
+              "events": [
+                {
+                  "triggers": "actioned",
+                  "action": {
+                    "type": "script",
+                    "src": "/usr/bin/python3",
+                    "args": [
+                      "runner.py",
+                      "reveal",
+                      "{var:view_run}"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
