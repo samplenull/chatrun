@@ -219,6 +219,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let stopButton = NSButton(title: "Stop", target: nil, action: nil)
     private let historyPicker = NSPopUpButton(frame: .zero, pullsDown: false)
     private let statusLabel = NSTextField(labelWithString: "Ready")
+    private let outputMode = NSSegmentedControl(labels: ["Output", "Highlights"], trackingMode: .selectOne, target: nil, action: nil)
+    private var analyzeLongOutput = UserDefaults.standard.bool(forKey: "analyzeLongOutput")
+    private var analysisTask: Task<Void, Never>?
+    private var analysisGeneration = UUID()
+    private var analysisID: UUID?
+    private var analysisResult: LocalLogAnalysis.Result?
+    private var analysisPending = false
     private let spinner = NSProgressIndicator()
     private var runStore: RunStore?
     private var runner: ShellRunner?
@@ -278,12 +285,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if fontSizes.contains(savedSize) { fontSize = savedSize }
         do { projects = try store.load() } catch { registryError = error.localizedDescription }
         let directory = supportDirectory
-        contextQueue.async {
+        contextQueue.async { [self] in
             let result = Result { () -> (RunStore, [RunRecord]) in
                 let store = try RunStore(directory: directory)
                 return (store, store.history())
             }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [self] in
                 switch result {
                 case .success(let (store, records)):
                     self.runStore = store
@@ -380,6 +387,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         fontItem.submenu = sizes
         menu.addItem(fontItem)
+        let analysis = item("Analyze Long Output (Local AI)", #selector(toggleLogAnalysis(_:)))
+        analysis.state = analyzeLongOutput ? .on : .off
+        menu.addItem(analysis)
         if shortcut == nil {
             let message = NSMenuItem(title: "Shortcut unavailable", action: nil, keyEquivalent: "")
             message.isEnabled = false
@@ -461,6 +471,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         configureExecutionControls()
         input.headerActions.addArrangedSubview(historyPicker)
+        output.headerActions.addArrangedSubview(outputMode)
         output.headerActions.addArrangedSubview(spinner)
         output.headerActions.addArrangedSubview(statusLabel)
         output.headerActions.addArrangedSubview(stopButton)
@@ -893,6 +904,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             button.toolTip = help
             button.sizeToFit()
         }
+        outputMode.controlSize = .small
+        outputMode.selectedSegment = 0
+        outputMode.target = self
+        outputMode.action = #selector(changeOutputMode(_:))
+        outputMode.isHidden = !analyzeLongOutput
+        outputMode.setEnabled(false, forSegment: 1)
+        outputMode.setAccessibilityLabel("Output or extracted log highlights")
         stopButton.controlSize = .small
         stopButton.contentTintColor = .systemRed
         stopButton.isHidden = true
@@ -970,6 +988,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         historyPicker.isEnabled = !running && !creating && !rawCopyInProgress && !records.isEmpty
         chooseButton.isHidden = running || creating || inspection != nil || !chooseButton.isEnabled
         createButton.isHidden = running || creating || inspection != nil || !createButton.isEnabled
+        outputMode.isHidden = !analyzeLongOutput || running || displayedRecord == nil
+        outputMode.setEnabled(!running && displayedRecord != nil && analyzeLongOutput, forSegment: 1)
         stopButton.isHidden = !running
         stopButton.isEnabled = running && activeRecord?.status != .cancelling
         for item in workspace?.toolbar?.items ?? [] {
@@ -1068,6 +1088,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     .compactMap { $0 }.joined(separator: "  ·  ")
                 footer.toolTip = footer.stringValue
                 refreshContext()
+                refreshLogAnalysis()
             }
             if workspace?.isVisible == true { renderCurrentOutput() }
             updateActions()
@@ -1082,6 +1103,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func clearResult() {
+        resetLogAnalysis()
         currentRecord = nil
         activeRecord = nil
         currentData = Data()
@@ -1091,6 +1113,21 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func renderCurrentOutput() {
+        if outputMode.selectedSegment == 1, analyzeLongOutput, let record = displayedRecord, !running {
+            let content: String
+            if analysisID == record.id, let result = analysisResult {
+                content = result.text
+            } else if analysisPending {
+                content = "Analyzing saved output locally…\n\nFull Output and Copy & Close remain available."
+            } else {
+                content = "No highlights available."
+            }
+            output.display(NSAttributedString(string: content, attributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular),
+                .foregroundColor: NSColor.labelColor
+            ]))
+            return
+        }
         let data = inspection == nil ? currentData : inspectionData
         let truncated = inspection == nil ? currentTruncated : inspectionTruncated
         let text = NSMutableAttributedString(attributedString: OutputAppearance.attributed(data, truncated: truncated, fontSize: CGFloat(fontSize)))
@@ -1101,6 +1138,60 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             ]))
         }
         output.display(text)
+    }
+
+    @objc private func toggleLogAnalysis(_ sender: Any?) {
+        analyzeLongOutput.toggle()
+        UserDefaults.standard.set(analyzeLongOutput, forKey: "analyzeLongOutput")
+        rebuildMenu()
+        if analyzeLongOutput { refreshLogAnalysis() } else { resetLogAnalysis() }
+        updateActions()
+        if workspace != nil { renderCurrentOutput() }
+    }
+
+    @objc private func changeOutputMode(_ sender: NSSegmentedControl) {
+        completionFocus = false
+        renderCurrentOutput()
+    }
+
+    private func resetLogAnalysis() {
+        analysisTask?.cancel()
+        analysisTask = nil
+        analysisGeneration = UUID()
+        analysisID = nil
+        analysisResult = nil
+        analysisPending = false
+        outputMode.selectedSegment = 0
+    }
+
+    private func refreshLogAnalysis() {
+        resetLogAnalysis()
+        guard analyzeLongOutput, !running, let record = displayedRecord,
+              let store = runStore else { return }
+        let data = inspection == nil ? currentData : inspectionData
+        // Avoid starting the task for ordinary short output.
+        let lineCount = data.reduce(0) { $1 == 10 || $1 == 13 ? $0 + 1 : $0 }
+        guard data.count >= LogHighlights.minimumBytes || lineCount >= LogHighlights.minimumLines else {
+            analysisID = record.id
+            analysisResult = LocalLogAnalysis.Result(text: "Short output — no analysis needed.", source: "Skipped")
+            return
+        }
+        let file = store.logURL(record.id)
+        let failed = record.status != .succeeded
+        let token = analysisGeneration
+        analysisID = record.id
+        analysisPending = true
+        analysisTask = Task { @MainActor [weak self] in
+            let result = await LocalLogAnalysis.analyze(file: file, failed: failed)
+            guard let self, !Task.isCancelled, self.analysisGeneration == token,
+                  self.displayedRecord?.id == record.id, self.analyzeLongOutput else { return }
+            self.analysisResult = result
+            self.analysisPending = false
+            self.analysisTask = nil
+            if self.workspace?.isVisible == true, self.outputMode.selectedSegment == 1 {
+                self.renderCurrentOutput()
+            }
+        }
     }
 
     private func updateStatus() {
@@ -1208,6 +1299,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     self.footer.stringValue = ["Viewing saved run", record.project, record.target.path, record.target.branch, record.error]
                         .compactMap { $0 }.joined(separator: "  ·  ")
                     self.footer.toolTip = self.footer.stringValue
+                    self.refreshLogAnalysis()
                     self.renderCurrentOutput()
                     self.updateActions()
                 case .failure(let error):
@@ -1229,6 +1321,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         input.editor.isEditable = true
         completionFocus = currentRecord != nil
         rebuildHistory()
+        refreshLogAnalysis()
         renderCurrentOutput()
         refreshContext()
         workspace?.makeFirstResponder(input.editor)
@@ -1352,6 +1445,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        analysisTask?.cancel()
         elapsedTimer?.invalidate()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
     }
