@@ -9,7 +9,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / "workflow"
 BUNDLE = "ChatRun.alfredui"
-VERSION = "0.1.5"
+VERSION = "0.1.6"
 
 
 def uid(name):
