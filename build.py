@@ -9,7 +9,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / "workflow"
 BUNDLE = "ChatRun.alfredui"
-VERSION = "0.1.4"
+VERSION = "0.1.5"
 
 
 def uid(name):
@@ -65,7 +65,7 @@ def plist():
             ("chatrun", "ui"), ("open-hotkey", "capture"),
             ("chatrun-capture", "capture"), ("capture", "ui")]},
         "uidata": {uid(n): {"xpos": x, "ypos": y} for n, (x, y) in layout.items()},
-        "readme": "Open with chatrun to choose a directory. Assign the global hotkey to load the clipboard into a fresh Input. Review, Run, then Copy & close. See README for details.",
+        "readme": "Assign the global hotkey to load the clipboard into fresh Input. Project headers resolve registered folders; otherwise select a folder explicitly. Review, Run, then Copy & close. See README for details.",
     }
 
 
