@@ -9,7 +9,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / "workflow"
 BUNDLE = "ChatRun.alfredui"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 
 def uid(name):
@@ -50,9 +50,15 @@ def plist():
         obj("append", "action.script", 2, {"type": 11, "scriptargtype": 1,
             "scriptfile": "", "script": 'exec /usr/bin/python3 "$PWD/ChatRun.alfredui/runner.py" append-hotkey',
             "escaping": 0, "concurrently": False}),
+        keyword("chatrun-capture", "ChatRun: Capture & Open", "Append clipboard and show the draft"),
+        hotkey("capture-hotkey"),
+        obj("capture", "action.script", 2, {"type": 11, "scriptargtype": 1,
+            "scriptfile": "", "script": 'exec /usr/bin/python3 "$PWD/ChatRun.alfredui/runner.py" capture-open',
+            "escaping": 0, "concurrently": False}),
     ]
     layout = {"chatrun": (80, 80), "open-hotkey": (80, 190), "ui": (360, 80),
-              "chatrun-add": (80, 330), "append-hotkey": (80, 440), "append": (360, 330)}
+              "chatrun-add": (80, 330), "append-hotkey": (80, 440), "append": (360, 330),
+              "chatrun-capture": (80, 560), "capture-hotkey": (80, 670), "capture": (250, 560)}
     return {
         "bundleid": "com.samplenull.chatrun",
         "name": "ChatRun",
@@ -64,9 +70,10 @@ def plist():
         "objects": objects,
         "connections": {uid(n): [connection(t)] for n, t in [
             ("chatrun", "ui"), ("open-hotkey", "ui"),
-            ("chatrun-add", "append"), ("append-hotkey", "append")]},
+            ("chatrun-add", "append"), ("append-hotkey", "append"),
+            ("chatrun-capture", "capture"), ("capture-hotkey", "capture"), ("capture", "ui")]},
         "uidata": {uid(n): {"xpos": x, "ypos": y} for n, (x, y) in layout.items()},
-        "readme": "Open with chatrun. Select a directory, append clipboard blocks, review and Run. Assign the two hotkeys in the workflow editor. See the GitHub README for setup and limitations.",
+        "readme": "Open with chatrun. Select a directory, append clipboard blocks, review and Run. Assign preferred hotkeys in the workflow editor. See the GitHub README for setup and limitations.",
     }
 
 
