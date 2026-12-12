@@ -413,7 +413,9 @@ def merge(a, b):
         if key in a and key in b:
             result[key] = {**a[key], **b[key]}
     if "update" in a and "update" in b:
-        result["update"] = {"ids": {**a["update"]["ids"], **b["update"]["ids"]}}
+        left, right = a["update"]["ids"], b["update"]["ids"]
+        result["update"] = {"ids": {key: {**left.get(key, {}), **right.get(key, {})}
+                                    for key in left.keys() | right.keys()}}
     return result
 
 
@@ -508,7 +510,8 @@ def run_ui(state, ident, previous="", inspection=""):
         info += " · " + m["error"]
     colour = {"succeeded": p["green"], "failed": p["red"],
               "interrupted": p["amber"], "cancelled": p["amber"]}.get(m["status"], p["accent"])
-    return response({**controls, "run_status": {"text": info, "colour": colour},
+    return response({**controls, "run_picker": {**controls["run_picker"], "items": run_items(state), "selected": inspection},
+                     "run_status": {"text": info, "colour": colour},
                      "run_context": {"text": m["cwd"] + (" · " + m["branch"] if m["branch"] else "")},
                      "output": {"text": output_html(text, p, bool(active and ident == active))}},
                     variables={"view_run": ident, "signature": signature})
@@ -537,6 +540,15 @@ def execute(mode, args):
             persist(state)
             return "Added to " + Path(cwd).name
         if mode == "load":
+            # Recover a run started by an older installed version before reimport.
+            if active and not current_run(state):
+                path = run_dir(active)
+                m = metadata(path)
+                state["current"] = m["cwd"]
+                d = draft(state, m["cwd"])
+                d.update(text=(path / "script.sh").read_text(encoding="utf-8"),
+                         revision=d["revision"] + 1, append_offsets={}, run_id=active)
+                persist(state)
             return workspace_ui(state)
         if mode == "theme":
             if args[0] not in THEMES:
