@@ -65,8 +65,13 @@ including attempts by its own installer.
 - System/Light/Dark and Editor Font Size (12–22 pt, default 15) are persisted.
   TextKit lexical syntax coloring does not modify the script; complex
   heredocs and nested substitutions are not a full zsh grammar parse.
-  The unified native toolbar adopts the system appearance on new SDKs.
-  No continuous timer/spinner while hidden or idle.
+  The floating workspace uses an inset split editor, a compact title-area
+  action strip and native glass buttons on macOS 26+ (rounded fallback on
+  older SDKs). Run is emphasized for a fresh task; Stop replaces it while
+  running; Copy & Close takes precedence after completion, alongside Run
+  Again. Copy Raw and Full Log are in the More menu. History opens a native
+  menu without consuming editor width. Context and the last-run hint are
+  separated in the footer. No continuous timer/spinner while hidden or idle.
 
 ## Experimental Highlights
 
@@ -133,7 +138,7 @@ secrets; review before sharing. No automatic clipboard overwrite or execution.
 5. Run a harmless large-output command; check bounded preview, full raw log,
    scrolling and ANSI coloring. Check Copy Raw and Full Log.
 6. Check both monitors, light/dark, font sizes, floating focus behavior,
-   toolbar on the installed macOS, idle CPU/wakeups and permission stability.
+   glass buttons and workspace layout on the installed macOS, idle CPU/wakeups and permission stability.
 7. Reinstall from Alfred/Terminal. Compare designated requirements locally:
    codesign -d -r- ~/Applications/ChatRunDev.app
    codesign --verify --strict ~/Applications/ChatRunDev.app
