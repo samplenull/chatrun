@@ -270,3 +270,25 @@ public enum Context {
         return nil
     }
 }
+
+
+public struct ProjectStore {
+    private let directory: URL
+    public init(directory: URL) { self.directory = directory }
+    private var file: URL { directory.appendingPathComponent("projects.json") }
+
+    public func load() throws -> [String: Project] {
+        guard FileManager.default.fileExists(atPath: file.path) else { return [:] }
+        return try JSONDecoder().decode([String: Project].self, from: Data(contentsOf: file))
+    }
+
+    public func save(_ projects: [String: Project]) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true,
+                               attributes: [.posixPermissions: 0o700])
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        let data = try JSONEncoder().encode(projects)
+        try data.write(to: file, options: .atomic)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+}
