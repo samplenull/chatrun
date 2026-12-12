@@ -2,12 +2,11 @@
 
 The Alfred v0.1.8 prototype remains unchanged. The native package is under
 `macos/ChatRun`; see [handoff](NATIVE_MACOS_HANDOFF.md) for the product contract.
-Native 0.2.0 supports separate Dev and Stable installations. The initial Stable build is intended for local use; complete the acceptance checks on the target Mac before relying on it for critical commands.
+Native 0.3.0 supports separate Dev and Stable installations. The Stable build is intended for local use; complete the acceptance checks on the target Mac before relying on it for critical commands.
 
 ## Build and install
 
-macOS 15 or newer with Swift/Xcode command-line tools. For the latest native
-Liquid Glass controls, build with Xcode 26 or newer.
+macOS 15 or newer with Swift/Xcode command-line tools.
 
 ```sh
 swift test --package-path macos/ChatRun
@@ -114,7 +113,7 @@ available on disk. Only the runner determines execution status.
 A narrowly scoped POSIX launcher creates a process group atomically,
 sets the child's cwd and stdin to /dev/null, and starts noninteractive
 login zsh with errexit/pipefail. The Swift runner reads combined stdout/stderr
-through an event-driven pipe, retains a 64 KiB tail preview and writes raw
+through an event-driven pipe (with `NSUnbufferedIO=YES` by default unless inherited explicitly), retains a 64 KiB tail preview and writes raw
 output to disk. Input is limited to 60 KiB. No PTY, interactive stdin,
 terminal emulation, parallel runs, background polling, telemetry or network API.
 
@@ -150,7 +149,7 @@ secrets; review before sharing. No automatic clipboard overwrite or execution.
    Again starts tail-follow, scrolling up pauses it, and returning to the bottom
    resumes it. Check Effects off/on, persistence after relaunch and Reduce Motion.
 6. Check both monitors, light/dark, font sizes, floating focus behavior,
-   glass buttons and workspace layout on the installed macOS, idle CPU/wakeups and permission stability.
+   primary buttons and workspace layout on the installed macOS, idle CPU/wakeups and permission stability.
 7. Reinstall from Alfred/Terminal. Compare designated requirements locally:
    codesign -d -r- ~/Applications/ChatRunDev.app
    codesign --verify --strict ~/Applications/ChatRunDev.app
