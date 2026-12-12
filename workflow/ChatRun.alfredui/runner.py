@@ -172,8 +172,10 @@ def editor_ui(d):
 
 
 def autosave(state, cwd, revision, text):
-    if not cwd or cwd != state["current"]:
-        return merge(context_ui(state), message("Select a working directory before editing.", True))
+    if not cwd:
+        return message("Select a working directory before editing.", True)
+    if cwd != state["current"]:
+        return merge(context_ui(state), message("Working directory changed.", True))
     check_text(text)
     d = draft(state, cwd)
     if str(d["revision"]) == revision:
@@ -441,7 +443,19 @@ def execute(mode, args):
             if mode == "start" and args[4] != cwd:
                 raise UserError("Apply the directory field with Use directory before running.")
             if cwd == state["current"] and cwd and str(draft(state, cwd)["revision"]) != rev and mode in {"start", "append", "clear"}:
-                return merge(editor_ui(draft(state, cwd)), message("Draft updated. Review before continuing."))
+                if mode == "append":
+                    d = draft(state, cwd)
+                    append_text(d, clipboard())
+                    persist(state)
+                    return merge(context_ui(state), message(""))
+                if mode == "start":
+                    result = autosave(state, cwd, rev, text)
+                    # Never execute a draft that changed since it was shown.
+                    result = merge(result, editor_ui(draft(state, cwd)))
+                    if "message" not in result.get("update", {}).get("ids", {}):
+                        result = merge(result, message("Draft updated. Review before running."))
+                    return result
+                return merge(editor_ui(draft(state, cwd)), message("Draft updated. Review before clearing."))
             d = save_draft(state, cwd, rev, text)
             if mode == "save":
                 persist(state)
