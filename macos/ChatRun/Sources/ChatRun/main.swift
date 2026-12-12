@@ -539,6 +539,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         window.makeKeyAndOrderFront(nil)
         if completionFocus && copyButton.isEnabled { focusCopyAction() }
         else if !running { window.makeFirstResponder(input.editor) }
+        renderCurrentOutput()
         updateElapsedTimer()
     }
 
@@ -629,8 +630,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         }
                         self.footer.toolTip = self.footer.stringValue
                     case .failure(let error):
-                        self.footer.stringValue = error.localizedDescription
-                        self.footer.toolTip = error.localizedDescription
+                        self.footer.stringValue = [Context.formatWarning(script), error.localizedDescription].compactMap { $0 }.joined(separator: "  ·  ")
+                        self.footer.toolTip = self.footer.stringValue
                         self.createButton.isEnabled = entry?.common != nil && headers.branch != nil
                     }
                     self.updateActions()
@@ -896,6 +897,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         stopButton.contentTintColor = .systemRed
         stopButton.isHidden = true
         statusLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.lineBreakMode = .byTruncatingTail
         spinner.style = .spinning
@@ -908,6 +910,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         ])
         spinner.isHidden = true
         historyPicker.controlSize = .small
+        historyPicker.translatesAutoresizingMaskIntoConstraints = false
+        historyPicker.widthAnchor.constraint(lessThanOrEqualToConstant: 190).isActive = true
         historyPicker.target = self
         historyPicker.action = #selector(selectHistory(_:))
         historyPicker.setAccessibilityLabel("Run history")
@@ -1065,7 +1069,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 footer.toolTip = footer.stringValue
                 refreshContext()
             }
-            renderCurrentOutput()
+            if workspace?.isVisible == true { renderCurrentOutput() }
             updateActions()
             updateElapsedTimer()
             if !running, workspace?.isVisible == true { focusCopyAction() }
