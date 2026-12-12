@@ -472,7 +472,6 @@ def run_ui(state, ident, previous="", inspection=""):
     p = theme(state)
     controls = {
         "run": {"enabled": not active and not inspection},
-        "append": {"enabled": not active and not inspection},
         "clear": {"enabled": not active and not inspection},
         "new_session": {"enabled": not active},
         "editor": {"editable": not active and not inspection},
@@ -528,12 +527,33 @@ def notify(text):
 def execute(mode, args):
     with locked() as state:
         active = active_run(state)
-        if mode in {"append-hotkey", "capture-open"}:
+        if mode == "capture-open":
             if active:
-                raise UserError("A run is active. Finish or cancel it before adding input.")
+                raise UserError("A run is active. Finish or cancel it before loading new input.")
             cwd = state["current"]
             if not cwd:
-                raise UserError("Open ChatRun and choose a directory first.")
+                raise UserError("Choose a working directory first, then use the capture shortcut.")
+            context_path(cwd)
+            text = clipboard()
+            check_text(text)
+            if not text.strip():
+                raise UserError("Clipboard is empty.")
+            d = draft(state, cwd)
+            # A clipboard capture is a fresh task, never an implicit append.
+            # Keep an abandoned, unexecuted edit locally without adding a UI step.
+            if d["text"] and d["text"] != text and not d.get("run_id"):
+                (ROOT / "recovered-draft.txt").write_text(d["text"], encoding="utf-8")
+            reset_session(d)
+            d["text"] = text
+            persist(state)
+            return "Input loaded"
+        if mode == "append-hotkey":
+            # Retained for legacy installations and compatibility tests only.
+            if active:
+                raise UserError("A run is active.")
+            cwd = state["current"]
+            if not cwd:
+                raise UserError("Choose a working directory first.")
             context_path(cwd)
             d = draft(state, cwd)
             append_text(d, clipboard())
