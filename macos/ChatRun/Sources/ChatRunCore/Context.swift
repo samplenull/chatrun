@@ -350,6 +350,42 @@ public struct ProjectStore {
         return try JSONDecoder().decode([String: Project].self, from: Data(contentsOf: file))
     }
 
+    public struct ImportResult {
+        public let projects: [String: Project]
+        public let imported: [String]
+        public let skipped: Int
+    }
+
+    // Only the explicitly selected Alfred project's registry is read.
+    // No draft, history, active command or workflow setting is migrated.
+    public func previewAlfredImport(from source: URL, existing: [String: Project]) throws -> ImportResult {
+        let data = try Data(contentsOf: source)
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let aliases = object["projects"] as? [String: Any] else {
+            throw ContextError("The selected file has no Alfred project registry.")
+        }
+        var merged = existing
+        var imported: [String] = []
+        var skipped = 0
+        for key in aliases.keys.sorted() {
+            guard let entry = aliases[key] as? [String: Any],
+                  let name = entry["name"] as? String,
+                  !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let path = entry["root"] as? String,
+                  let storedCommon = entry["common"] as? String,
+                  merged[Context.alias(name)] == nil,
+                  let registered = try? Context.register(name: name, selected: path),
+                  registered.root == (try? Context.directory(path)),
+                  registered.common == (storedCommon.isEmpty ? nil : storedCommon) else {
+                skipped += 1
+                continue
+            }
+            merged[Context.alias(name)] = registered
+            imported.append(name)
+        }
+        return ImportResult(projects: merged, imported: imported, skipped: skipped)
+    }
+
     public func save(_ projects: [String: Project]) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true,
