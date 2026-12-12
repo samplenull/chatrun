@@ -9,7 +9,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / "workflow"
 BUNDLE = "ChatRun.alfredui"
-VERSION = "0.1.3"
+VERSION = "0.1.4"
 
 
 def uid(name):
@@ -41,39 +41,31 @@ def connection(target):
 
 def plist():
     objects = [
-        keyword("chatrun", "ChatRun", "Open the command draft and recent run"),
+        keyword("chatrun", "ChatRun", "Resume the current input and result"),
         hotkey("open-hotkey"),
         obj("ui", "userinterface.alfredui", 1,
             {"path": BUNDLE, "launchmode": 1, "stackview": False}),
-        keyword("chatrun-add", "ChatRun: Append Clipboard", "Append to the selected directory's draft"),
-        hotkey("append-hotkey"),
-        obj("append", "action.script", 2, {"type": 11, "scriptargtype": 1,
-            "scriptfile": "", "script": 'exec /usr/bin/python3 "$PWD/ChatRun.alfredui/runner.py" append-hotkey',
-            "escaping": 0, "concurrently": False}),
-        keyword("chatrun-capture", "ChatRun: Capture & Open", "Append clipboard and show the draft"),
-        hotkey("capture-hotkey"),
+        keyword("chatrun-capture", "ChatRun: Open Clipboard", "Review and run the current clipboard"),
         obj("capture", "action.script", 2, {"type": 11, "scriptargtype": 1,
             "scriptfile": "", "script": 'exec /usr/bin/python3 "$PWD/ChatRun.alfredui/runner.py" capture-open',
             "escaping": 0, "concurrently": False}),
     ]
-    layout = {"chatrun": (80, 80), "open-hotkey": (80, 190), "ui": (360, 80),
-              "chatrun-add": (80, 330), "append-hotkey": (80, 440), "append": (360, 330),
-              "chatrun-capture": (80, 560), "capture-hotkey": (80, 670), "capture": (250, 560)}
+    layout = {"chatrun": (80, 80), "ui": (520, 80), "open-hotkey": (80, 200),
+              "chatrun-capture": (80, 320), "capture": (300, 200)}
     return {
         "bundleid": "com.samplenull.chatrun",
         "name": "ChatRun",
-        "description": "Local command drafts, execution and output history",
+        "description": "Run clipboard commands without a terminal",
         "createdby": "samplenull",
         "version": VERSION,
         "webaddress": "https://github.com/samplenull/chatrun",
         "disabled": False,
         "objects": objects,
         "connections": {uid(n): [connection(t)] for n, t in [
-            ("chatrun", "ui"), ("open-hotkey", "ui"),
-            ("chatrun-add", "append"), ("append-hotkey", "append"),
-            ("chatrun-capture", "capture"), ("capture-hotkey", "capture"), ("capture", "ui")]},
+            ("chatrun", "ui"), ("open-hotkey", "capture"),
+            ("chatrun-capture", "capture"), ("capture", "ui")]},
         "uidata": {uid(n): {"xpos": x, "ypos": y} for n, (x, y) in layout.items()},
-        "readme": "Open with chatrun. Select a directory, append clipboard blocks, review and Run. Assign preferred hotkeys in the workflow editor. See the GitHub README for setup and limitations.",
+        "readme": "Open with chatrun to choose a directory. Assign the global hotkey to load the clipboard into a fresh Input. Review, Run, then Copy & close. See README for details.",
     }
 
 
