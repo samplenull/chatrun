@@ -92,6 +92,7 @@ def theme_ui(state):
         "context": {"colour": p["muted"]}, "run_context": {"colour": p["muted"]},
         "editor_label": {"colour": p["accent"]}, "output_heading": {"colour": p["accent"]},
         "message": {"colour": p["muted"]},
+        "last_run": {"colour": p["muted"]},
     }
     return response(ids)
 
@@ -478,6 +479,35 @@ def fingerprint(cwd, text):
     return hashlib.sha256(json.dumps([cwd, SHELL, text], ensure_ascii=False).encode()).hexdigest()
 
 
+def relative_time(when, now=None):
+    now = now or dt.datetime.now(dt.timezone.utc)
+    seconds = max(0, int((now - when).total_seconds()))
+    if seconds < 60:
+        return "just now"
+    for unit, length in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if seconds >= length:
+            count = seconds // length
+            return f"{count} {unit}{'s' if count != 1 else ''} ago"
+
+
+def last_run_ui(state, cwd, text, *, branch=None, inspection=False):
+    label = ""
+    if cwd and text.strip() and not inspection:
+        branch = git_branch(cwd) if branch is None else branch
+        fp = fingerprint(cwd, text)
+        match = next((m for m in history()
+                      if m.get("fingerprint") == fp and m.get("branch", "") == branch
+                      and m.get("status") not in ACTIVE), None)
+        if match:
+            when = dt.datetime.fromisoformat(match["started_at"])
+            date = when.astimezone().strftime("%d %b %Y, %H:%M")
+            rc = match.get("exit_code")
+            outcome = f"Exit {rc}" if rc is not None else match["status"].capitalize()
+            label = f"Last run {relative_time(when)} ({date}) · {outcome}"
+    return response({"last_run": {"text": label, "hidden": not bool(label),
+                                  "colour": theme(state)["muted"]}})
+
+
 def submit(state, cwd, text):
     validate_script(text)
     headers = input_context(state, cwd, text, draft(state, cwd))
@@ -667,7 +697,7 @@ def context_ui(state):
     except UserError:
         project = ""
     title = ("Project: " + project + "  ·  " if project else "") + (cwd + ("  ·  Git: " + branch if branch else "") if cwd else "Select a directory")
-    return response({
+    return merge(last_run_ui(state, cwd, d["text"], branch=branch), response({
         "directory": {"text": cwd},
         "context": {"text": title},
         "context_warning": {"text": problem, "hidden": not bool(problem)},
@@ -675,7 +705,7 @@ def context_ui(state):
         "editor": {"text": d["text"], "editable": not bool(active_run(state))},
         "run_picker": {"items": run_items(state), "selected": ""},
         "editor_label": {"text": "Input"},
-    }, variables={"cwd": cwd, "revision": str(d["revision"]), "confirm": "", "inspection": ""})
+    }, variables={"cwd": cwd, "revision": str(d["revision"]), "confirm": "", "inspection": ""}))
 
 
 def run_ui(state, ident, previous="", inspection=""):
@@ -749,6 +779,9 @@ def run_ui(state, ident, previous="", inspection=""):
         ids.update(controls)
         ids["run_picker"] = {**controls["run_picker"], "items": run_items(state), "selected": inspection}
         ids["run_context"] = {"text": m["cwd"] + (" · " + m["branch"] if m["branch"] else "")}
+        if not active:
+            cwd = state["current"]
+            ids.update(last_run_ui(state, cwd, draft(state, cwd)["text"], inspection=bool(inspection))["update"]["ids"])
         if old[:7] != base[:7] or (len(old) > 7 and old[7] != base[7]):
             text, _ = tail(path)
             ids["output"] = {"text": output_html(text, p, running)}
@@ -815,6 +848,7 @@ def execute(mode, args):
                 {"editor": {"text": (path / "script.sh").read_text(encoding="utf-8"), "editable": False},
                  "context": {"text": m["cwd"] + ("  ·  Git: " + m["branch"] if m["branch"] else "")},
                  "context_warning": {"text": "", "hidden": True},
+                 "last_run": {"text": "", "hidden": True},
                  "editor_label": {"text": "Executed input"}, "message": {"text": "Viewing saved run"}},
                 variables={"inspection": ident, "confirm": ""}))
         if mode == "new-session":
@@ -843,6 +877,7 @@ def execute(mode, args):
             cwd = state["current"]
             d = draft(state, cwd)
             problem = context_problem(state, cwd, d)
+            result = merge(result, last_run_ui(state, cwd, d["text"]))
             result = merge(result, response({"context_warning": {"text": problem, "hidden": not bool(problem)},
                                                "run": {"enabled": bool(cwd) and bool(d["text"].strip()) and not problem}}))
             if before and not current_run(state):
@@ -937,12 +972,6 @@ def execute(mode, args):
                 raise UserError("Nothing to execute.")
             validate_script(text)
             input_context(state, cwd, text, d)
-            fp = fingerprint(cwd, text)
-            match = next((m for m in history() if m["fingerprint"] == fp), None)
-            if match and args[3] != fp:
-                persist(state)
-                return merge(message("Already run on " + match["started_at"] + ". Press Run again to confirm.", True),
-                             {"variables": {"confirm": fp, "revision": str(d["revision"])}})
             ident = submit(state, cwd, text)
             d.update(revision=d["revision"] + 1, append_offsets={}, run_id=ident)
             persist(state)
