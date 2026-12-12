@@ -72,6 +72,16 @@ final class ContextTests: XCTestCase {
         XCTAssertThrowsError(try Context.createWorktree(project: project, headers: headers, destination: desired.path))
     }
 
+    func testSyntaxCheckDoesNotExecuteAndAcceptsHeredoc() throws {
+        let sentinel = root.appendingPathComponent("must-not-exist")
+        try Context.validateScript("touch '" + sentinel.path + "'")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sentinel.path))
+        try Context.validateScript("cat <<'EOF'\nhello\nEOF")
+        XCTAssertThrowsError(try Context.validateScript("if true; then"))
+        XCTAssertThrowsError(try Context.validateScript(""))
+        XCTAssertThrowsError(try Context.validateScript(String(repeating: "x", count: 60 * 1024 + 1)))
+    }
+
     func testStoreAndAdvisoryFormats() throws {
         let project = try Context.register(name: "Demo", selected: primary.path)
         let store = ProjectStore(directory: root.appendingPathComponent("data"))
