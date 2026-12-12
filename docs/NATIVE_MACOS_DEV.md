@@ -23,9 +23,14 @@ The split view uses AppKit autosave. The app is an accessory and uses
 native system material, native monospaced text views and SwiftUI headings.
 
 Appearance is selectable from the menu bar: System, Light or Dark.
-Dark uses a graphite editor background. Leading comments are highlighted
-without modifying the script. Full shell highlighting and ANSI rendering
-are deferred. Format warnings are advisory; zsh -f -n checks syntax without
+Dark uses a graphite editor background. The input uses lightweight lexical
+shell coloring (comments, strings, variables, command words, options,
+keywords and operators) via TextKit temporary attributes; it does not modify
+the script. Complex shell grammar, heredoc bodies and nested substitutions
+are not fully parsed. ANSI output rendering is deferred. Editor Font Size
+in the menu applies to both panes (12–22 pt, default 15), persisted per build
+identity. The original app icon is rendered at build time from Swift artwork;
+Dev has a separate badge and compact two-line menu glyph. Format warnings are advisory; zsh -f -n checks syntax without
 running the script. No clipboard script runs in this build.
 
 ### Context
@@ -44,7 +49,7 @@ running the script. No clipboard script runs in this build.
 - Dev and Stable keep distinct project registries in Application Support.
   The Alfred registry has not been imported or changed.
 
-Not implemented yet: arbitrary shortcut recording, full syntax highlighting,
+Not implemented yet: arbitrary shortcut recording, grammar-aware syntax highlighting,
 ANSI rendering, persistence of drafts, runner, cancellation,
 copy/report, history, or run-dependent termination veto. The app does refuse
 termination while a context mutation is active. There is no Run button until
