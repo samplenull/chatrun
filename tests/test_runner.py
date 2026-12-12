@@ -21,7 +21,7 @@ class RunnerTests(unittest.TestCase):
         data = self.root / "data"
         self.env = patch.dict(os.environ, {"alfred_workflow_data": str(data)})
         self.env.start()
-        self.config = patch.multiple(runner, ROOT=data, RUNS=data / "runs", SHELL="/bin/bash")
+        self.config = patch.multiple(runner, ROOT=data, RUNS=data / "runs", SHELL="/bin/zsh" if Path("/bin/zsh").exists() else "/bin/bash")
         self.config.start()
         runner.execute("switch", [str(self.cwd), "", "0", ""])
 
