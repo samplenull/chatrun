@@ -72,8 +72,11 @@ private final class Pane: NSViewController {
     #if MOTION_LAB
     weak var motion: MotionLab?
     var publishing = false
-    var streaming = false
     #endif
+    var streaming = false
+    private var followingTail = true
+    private var updatingDisplay = false
+    private var observedOriginY: CGFloat = 0
     let headerActions = NSStackView()
     let headingGroup = NSStackView()
     let leadingGroup = NSStackView()
@@ -195,21 +198,47 @@ private final class Pane: NSViewController {
             ])
         }
         view = root
+        if !editable {
+            let clip = scroll.contentView
+            clip.postsBoundsChangedNotifications = true
+            observedOriginY = clip.bounds.origin.y
+            NotificationCenter.default.addObserver(self, selector: #selector(outputBoundsChanged(_:)),
+                name: NSView.boundsDidChangeNotification, object: clip)
+        }
     }
 
-    func display(_ value: NSAttributedString) {
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    @objc private func outputBoundsChanged(_ notification: Notification) {
+        let clip = scroll.contentView
+        let y = clip.bounds.origin.y
+        guard y != observedOriginY else { return }
+        observedOriginY = y
+        guard !updatingDisplay else { return }
+        // Track scroll movement, not the increasing height of the log.
+        followingTail = clip.documentRect.maxY - clip.bounds.maxY <= 4
+    }
+
+    func resetTailFollow() {
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        observedOriginY = scroll.contentView.bounds.origin.y
+        followingTail = true
+    }
+
+    func display(_ value: NSAttributedString, duringRun: Bool = false) {
         emptyLabel.isHidden = value.length != 0
         guard let storage = editor.textStorage else { return }
         let clip = scroll.contentView
         let origin = clip.bounds.origin
         let selection = editor.selectedRange()
-        #if MOTION_LAB
-        let following = editor.bounds.maxY - clip.bounds.maxY < (streaming ? 2 : 28)
-            && (!streaming || selection.length == 0)
-        #else
-        let following = editor.bounds.maxY - clip.bounds.maxY < 28
-        #endif
         let oldLength = storage.length
+        let following = selection.length == 0 && ((streaming || duringRun)
+            ? followingTail : (oldLength == 0 || clip.documentRect.maxY - clip.bounds.maxY < 28))
+        updatingDisplay = true
+        defer {
+            observedOriginY = clip.bounds.origin.y
+            updatingDisplay = false
+        }
         if oldLength <= value.length,
            storage.string == (value.string as NSString).substring(to: oldLength),
            storage.isEqual(to: value.attributedSubstring(from: NSRange(location: 0, length: oldLength))) {
@@ -221,8 +250,18 @@ private final class Pane: NSViewController {
         }
         editor.setSelectedRange(NSRange(location: min(selection.location, storage.length),
                                        length: min(selection.length, max(0, storage.length - min(selection.location, storage.length)))))
-        if following { editor.scrollRangeToVisible(NSRange(location: storage.length, length: 0)) }
-        else { clip.scroll(to: origin); scroll.reflectScrolledClipView(clip) }
+        if following {
+            // Reveal the last insertion position before pinning the viewport to the
+            // actual document bottom, including its text container inset.
+            editor.scrollRangeToVisible(NSRange(location: storage.length, length: 0))
+            var bounds = clip.bounds
+            bounds.origin.y = clip.documentRect.maxY - bounds.height
+            clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+            scroll.reflectScrolledClipView(clip)
+        } else {
+            clip.scroll(to: origin)
+            scroll.reflectScrolledClipView(clip)
+        }
         #if MOTION_LAB
         if publishing && following && value.length != 0 {
             motion?.landed(delta: clip.bounds.origin.y - origin.y)
@@ -247,6 +286,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let hotKey = HotKey()
     private var shortcut: Shortcut?
     private var statusItem: NSStatusItem!
+    private var statusMenu = NSMenu()
     private var workspace: WorkspaceWindow?
     private var previousApp: NSRunningApplication?
     private let input = Pane("Input", detail: "", editable: true)
@@ -351,8 +391,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = StatusGlyph.image(dev: isDev)
-        statusItem.button?.toolTip = appTitle
+        statusItem.button?.toolTip = appTitle + " · Click to show workspace; right-click for menu"
         statusItem.button?.setAccessibilityLabel(appTitle)
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(statusItemClicked(_:))
+        _ = statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         hotKey.onCapture = { [weak self] in self?.capture(nil) }
         let saved = UserDefaults.standard.object(forKey: "shortcut") as? Int
         let preferred = saved.flatMap(Shortcut.init(rawValue:)) ?? (isDev ? .controlOptionCommandR : .optionCommandR)
@@ -449,7 +492,21 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         menu.addItem(.separator())
         menu.addItem(item("About \(appTitle)", #selector(showAbout(_:))))
         menu.addItem(item("Quit \(appTitle)", #selector(quit(_:)), key: "q"))
-        statusItem.menu = menu
+        statusMenu = menu
+    }
+
+    @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
+            let menu = statusMenu
+            sender.highlight(true)
+            defer { sender.highlight(false) }
+            let anchor = NSPoint(x: sender.bounds.minX,
+                                 y: sender.isFlipped ? sender.bounds.maxY : sender.bounds.minY)
+            menu.popUp(positioning: nil, at: anchor, in: sender)
+        } else {
+            showWorkspace()
+        }
     }
 
     @objc private func changeFontSize(_ sender: NSMenuItem) {
@@ -1200,6 +1257,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         pending?.cancel()
         revision += 1
         clearResult()
+        output.resetTailFollow()
         running = true
         launchTime = Date()
         input.editor.isEditable = false
@@ -1255,13 +1313,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 refreshContext()
                 resetOutputMode()
             }
-            #if MOTION_LAB
             output.streaming = true
+            #if MOTION_LAB
             output.publishing = newBatch
             #endif
             if workspace?.isVisible == true { renderCurrentOutput() }
-            #if MOTION_LAB
             output.streaming = false
+            #if MOTION_LAB
             output.publishing = false
             #endif
             updateActions()
@@ -1305,7 +1363,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 .foregroundColor: NSColor.systemOrange
             ]))
         }
-        output.display(text)
+        output.display(text, duringRun: running || (inspection == nil && currentRecord != nil && !showingCompact))
     }
 
     private func resetOutputMode() {
