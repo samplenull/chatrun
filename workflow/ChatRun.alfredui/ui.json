@@ -344,7 +344,7 @@
                 {
                   "type": "view",
                   "layout": "flex",
-                  "cols": 2,
+                  "cols": 1,
                   "rows": 1,
                   "spacing": 8,
                   "components": [
@@ -362,44 +362,6 @@
                           "col": 0,
                           "row": 0,
                           "colweight": 1,
-                          "rowweight": 0
-                        }
-                      }
-                    },
-                    {
-                      "type": "button",
-                      "id": "append",
-                      "text": "＋ Clipboard",
-                      "font": {
-                        "size": 13,
-                        "weight": "medium"
-                      },
-                      "events": [
-                        {
-                          "triggers": "actioned",
-                          "action": {
-                            "type": "script",
-                            "src": "/usr/bin/python3",
-                            "args": [
-                              "runner.py",
-                              "append",
-                              "{var:cwd}",
-                              "{var:revision}",
-                              "{value:editor.text}",
-                              "{var:inspection}"
-                            ]
-                          }
-                        }
-                      ],
-                      "bordered": false,
-                      "contenttintcolour": "labelColor",
-                      "shortcut": "⌘⇧V",
-                      "tooltip": "Append clipboard commands",
-                      "constraints": {
-                        "grid": {
-                          "col": 1,
-                          "row": 0,
-                          "colweight": 0,
                           "rowweight": 0
                         }
                       }
