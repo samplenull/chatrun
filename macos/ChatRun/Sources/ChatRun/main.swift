@@ -169,6 +169,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let footer = NSTextField(labelWithString: "Capture a shell snippet to begin.")
     private var captured = false
     private var clipboardError: String?
+    private var keyMonitor: Any?
     private var isDev: Bool { Bundle.main.bundleIdentifier == "com.samplenull.chatrun.dev" }
     private var appTitle: String { isDev ? "ChatRun Dev" : "ChatRun" }
 
@@ -176,12 +177,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         NSApp.setActivationPolicy(.accessory)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = NSImage(systemSymbolName: "terminal", accessibilityDescription: appTitle)
-        if isDev { statusItem.button?.title = " DEV" }
+        if isDev {
+            statusItem.button?.imagePosition = .imageLeft
+            statusItem.button?.title = " DEV"
+        }
         hotKey.onCapture = { [weak self] in self?.capture(nil) }
         let saved = UserDefaults.standard.object(forKey: "shortcut") as? Int
         let preferred = saved.flatMap(Shortcut.init(rawValue:)) ?? (isDev ? .controlOptionCommandR : .optionCommandR)
         let result = hotKey.register(preferred)
         if result == noErr { shortcut = preferred }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.keyCode == 53, event.window === self.workspace else { return event }
+            self.dismiss()
+            return nil
+        }
         rebuildMenu()
         if result != noErr {
             reportHotKeyFailure(preferred, status: result)
@@ -308,8 +317,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func capture(_ sender: Any?) {
-        showWorkspace()
         let snapshot = NSPasteboard.general.string(forType: .string)
+        showWorkspace()
         clipboardError = snapshot == nil ? "Clipboard has no readable text." : nil
         input.editor.string = snapshot ?? ""
         input.editor.undoManager?.removeAllActions()
@@ -373,10 +382,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         ])
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+    }
+
     @objc private func quit(_ sender: Any?) { NSApp.terminate(nil) }
 }
 
 let app = NSApplication.shared
-let delegate = AppDelegate()
+private let delegate = AppDelegate()
 app.delegate = delegate
 app.run()
