@@ -193,6 +193,39 @@ def git_branch(cwd):
     return git_context(cwd, "symbolic-ref", "--quiet", "--short", "HEAD").strip()
 
 
+def validate_script(text):
+    """Conservative format and syntax checks; this is not a safety sandbox."""
+    check_text(text)
+    stripped = text.strip()
+    if not stripped:
+        raise UserError("Input is empty.")
+    if re.match(r"^\[cwd\]\s", stripped) and re.search(r"(?m)^\[script\]\s*$", stripped) and re.search(r"(?m)^\[output\]\s*$", stripped):
+        raise UserError("Clipboard contains a ChatRun report, not a script.")
+    if re.search(r"(?m)^\s*(?:```|~~~)", stripped):
+        raise UserError("Remove Markdown code fences before running.")
+    if re.match(r"(?is)^<(?:!doctype\s+html|html\b|\?xml\b|body\b|head\b)", stripped):
+        raise UserError("Input looks like HTML or XML, not shell code.")
+    if stripped.startswith(("{", "[")):
+        try:
+            value = json.loads(stripped)
+        except ValueError:
+            pass
+        else:
+            if isinstance(value, (dict, list)):
+                raise UserError("Input contains JSON, not a shell script.")
+    if re.fullmatch(r"https?://\S+", stripped):
+        raise UserError("Input is a URL, not a shell command.")
+    env = {k: v for k, v in os.environ.items() if k not in {"BASH_ENV", "ENV", "ZDOTDIR"}}
+    try:
+        result = subprocess.run([SHELL, "-f", "-n"], input=text, text=True,
+                                capture_output=True, timeout=3, env=env)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise UserError("Cannot check shell syntax: " + str(exc)) from exc
+    if result.returncode:
+        detail = result.stderr.strip().splitlines()
+        raise UserError("Shell syntax: " + (detail[0][:200] if detail else "invalid input"))
+
+
 def snippet_context(text):
     """Read literal metadata only in the leading comment block."""
     result = {}
@@ -319,6 +352,9 @@ def input_context(state, cwd, text, d):
 
 def context_problem(state, cwd, d):
     try:
+        if not d["text"].strip():
+            return "" if cwd else "Select a working directory."
+        validate_script(d["text"])
         input_context(state, cwd, d["text"], d)
         return ""
     except UserError as exc:
@@ -331,9 +367,7 @@ def preserve_input(d, replacement):
 
 
 def capture_input(state, text):
-    check_text(text)
-    if not text.strip():
-        raise UserError("Clipboard is empty.")
+    validate_script(text)
     old = draft(state, state["current"])
     preserve_input(old, text)
     try:
@@ -445,6 +479,7 @@ def fingerprint(cwd, text):
 
 
 def submit(state, cwd, text):
+    validate_script(text)
     headers = input_context(state, cwd, text, draft(state, cwd))
     actual_branch = git_branch(cwd)
     if headers.get("branch") and headers["branch"] != actual_branch:
@@ -611,8 +646,9 @@ def run_items(state):
 
 def workspace_ui(state):
     result = merge(merge(context_ui(state), run_ui(state, current_run(state))), theme_ui(state))
+    result = merge(result, message(""))
     cwd = state["current"]
-    if context_problem(state, cwd, draft(state, cwd)):
+    if not draft(state, cwd)["text"].strip() or context_problem(state, cwd, draft(state, cwd)):
         result = merge(result, response({"run": {"enabled": False}}))
     return result
 
@@ -650,11 +686,11 @@ def run_ui(state, ident, previous="", inspection=""):
         "clear": {"enabled": not active and not inspection},
         "new_session": {"enabled": not active},
         "editor": {"editable": not active and not inspection},
-        "recent": {"enabled": not active},
-        "directory": {"enabled": not active},
-        "use_directory": {"enabled": not active},
+        "recent": {"enabled": not active and not inspection},
+        "directory": {"enabled": not active and not inspection},
+        "use_directory": {"enabled": not active and not inspection},
         "run_picker": {"enabled": not active},
-        "cancel": {"enabled": bool(active and ident == active)},
+        "cancel": {"enabled": bool(active and ident == active), "hidden": not bool(active and ident == active)},
         "copy_close": {"enabled": bool(ident and not active)},
         "copy_report": {"enabled": bool(ident)},
         "copy_full": {"enabled": bool(ident)},
@@ -664,33 +700,61 @@ def run_ui(state, ident, previous="", inspection=""):
         if previous == "empty":
             return {}
         cwd = state["current"]
-        controls["run"]["enabled"] = controls["run"]["enabled"] and not context_problem(state, cwd, draft(state, cwd))
+        controls["run"]["enabled"] = controls["run"]["enabled"] and bool(draft(state, cwd)["text"].strip()) and not context_problem(state, cwd, draft(state, cwd))
         return response({**controls, "run_status": {"text": "Ready", "colour": p["muted"]},
-                         "run_context": {"text": "Output will appear here"},
+                         "run_detail": {"text": "Output will appear here", "colour": p["muted"]},
+                         "run_context": {"text": ""},
                          "output": {"text": output_html("", p)}},
                         variables={"view_run": "", "signature": "empty"})
     path = run_dir(ident)
     m = metadata(path)
     stat = (path / "output.log").stat()
-    signature = json.dumps([ident, m["status"], m.get("exit_code"), stat.st_size,
-                            stat.st_mtime_ns, state.get("theme"), inspection, bool(active)])
+    running = bool(active and ident == active)
+    base = [ident, m["status"], m.get("exit_code"), stat.st_size,
+            stat.st_mtime_ns, state.get("theme"), inspection, bool(active)]
+    elapsed = max(0, (dt.datetime.now(dt.timezone.utc) -
+                      dt.datetime.fromisoformat(m["started_at"])).total_seconds())
+    tick = int(elapsed * 2) if running else None
+    signature = json.dumps(base + [tick])
     if signature == previous:
         return {}
-    text, size = tail(path)
+    try:
+        old = json.loads(previous)
+        if not isinstance(old, list):
+            old = []
+    except ValueError:
+        old = []
     rc = m.get("exit_code")
-    info = m["status"].capitalize() + (" · Exit " + str(rc) if rc is not None else "")
-    if "duration_seconds" in m:
-        info += " · %.2fs" % m["duration_seconds"]
-    info += " · " + (str(size) + " B" if size < 1024 else "%.1f KiB" % (size / 1024))
+    label = m["status"].capitalize()
+    if running:
+        label = ("◐", "◓", "◑", "◒")[tick % 4] + "  " + label
+        detail = "Elapsed %.1fs" % elapsed
+    else:
+        label = {"succeeded": "✓  Succeeded", "failed": "✕  Failed",
+                 "cancelled": "Cancelled", "interrupted": "Interrupted"}.get(m["status"], label)
+        detail = "Exit " + str(rc) if rc is not None else "No exit code"
+        if "duration_seconds" in m:
+            detail += " · %.2fs" % m["duration_seconds"]
+    size = stat.st_size
+    detail += " · " + (str(size) + " B" if size < 1024 else "%.1f KiB" % (size / 1024))
     if m.get("error"):
-        info += " · " + m["error"]
+        detail += " · " + m["error"]
     colour = {"succeeded": p["green"], "failed": p["red"],
               "interrupted": p["amber"], "cancelled": p["amber"]}.get(m["status"], p["accent"])
-    return response({**controls, "run_picker": {**controls["run_picker"], "items": run_items(state), "selected": inspection},
-                     "run_status": {"text": info, "colour": colour},
-                     "run_context": {"text": m["cwd"] + (" · " + m["branch"] if m["branch"] else "")},
-                     "output": {"text": output_html(text, p, bool(active and ident == active))}},
-                    variables={"view_run": ident, "signature": signature})
+    ids = {"run_status": {"text": label, "colour": colour},
+           "run_detail": {"text": detail, "colour": p["muted"]}}
+    # Tick the status independently: never reload WebKit or the history picker
+    # merely to animate the spinner or update the elapsed time.
+    if old[:8] != base:
+        ids.update(controls)
+        ids["run_picker"] = {**controls["run_picker"], "items": run_items(state), "selected": inspection}
+        ids["run_context"] = {"text": m["cwd"] + (" · " + m["branch"] if m["branch"] else "")}
+        if old[:7] != base[:7] or (len(old) > 7 and old[7] != base[7]):
+            text, _ = tail(path)
+            ids["output"] = {"text": output_html(text, p, running)}
+        if not running and not inspection and len(old) >= 8 and old[0] == ident and old[7]:
+            ids["copy_close"] = {**controls["copy_close"], "focus": True}
+    return response(ids, variables={"view_run": ident, "signature": signature})
 
 
 def notify(text):
@@ -746,8 +810,11 @@ def execute(mode, args):
             if not ident:
                 return workspace_ui(state)
             path = run_dir(ident)
+            m = metadata(path)
             return merge(run_ui(state, ident, inspection=ident), response(
                 {"editor": {"text": (path / "script.sh").read_text(encoding="utf-8"), "editable": False},
+                 "context": {"text": m["cwd"] + ("  ·  Git: " + m["branch"] if m["branch"] else "")},
+                 "context_warning": {"text": "", "hidden": True},
                  "editor_label": {"text": "Executed input"}, "message": {"text": "Viewing saved run"}},
                 variables={"inspection": ident, "confirm": ""}))
         if mode == "new-session":
@@ -777,7 +844,7 @@ def execute(mode, args):
             d = draft(state, cwd)
             problem = context_problem(state, cwd, d)
             result = merge(result, response({"context_warning": {"text": problem, "hidden": not bool(problem)},
-                                               "run": {"enabled": bool(cwd) and not problem}}))
+                                               "run": {"enabled": bool(cwd) and bool(d["text"].strip()) and not problem}}))
             if before and not current_run(state):
                 result = merge(result, run_ui(state, ""))
                 if problem:
@@ -789,6 +856,8 @@ def execute(mode, args):
             new, old, rev, text = args[:4]
             inspection = args[4].strip() if len(args) > 4 else ""
             new = context_path(new)
+            if inspection:
+                raise UserError("Select Current input before changing context.")
             if not inspection and old == state["current"] and (draft(state, old).get("captured") or (text.strip() and (not old or snippet_context(text)))):
                 d = draft(state, old)
                 if str(d["revision"]) != rev:
@@ -866,6 +935,7 @@ def execute(mode, args):
                 raise UserError("Working directory changed; select it again.")
             if not text.strip():
                 raise UserError("Nothing to execute.")
+            validate_script(text)
             input_context(state, cwd, text, d)
             fp = fingerprint(cwd, text)
             match = next((m for m in history() if m["fingerprint"] == fp), None)
@@ -876,7 +946,10 @@ def execute(mode, args):
             ident = submit(state, cwd, text)
             d.update(revision=d["revision"] + 1, append_offsets={}, run_id=ident)
             persist(state)
-            return merge(workspace_ui(state), message(""))
+            result = workspace_ui(state)
+            if not active_run(state):
+                result = merge(result, response({"copy_close": {"enabled": True, "focus": True}}))
+            return result
         if mode == "cancel":
             ident = args[0].strip()
             if not active or ident != active:
@@ -903,8 +976,12 @@ def execute(mode, args):
                     subprocess.run(["/usr/bin/pbcopy"], stdin=f, check=True, timeout=30)
                 return message("Full raw output copied.")
             m = metadata(path)
-            if mode == "copy-close" and active:
-                raise UserError("Wait for the active run before closing.")
+            if mode == "copy-close":
+                if active:
+                    raise UserError("Wait for the active run before closing.")
+                inspection = args[1].strip() if len(args) > 1 else ""
+                if (inspection or current_run(state)) != m["id"]:
+                    raise UserError("Selected result changed. Review it before copying.")
             output, _ = tail(path)
             report = ("[cwd] " + m["cwd"] + "\n[git] " + m["branch"] +
                       "\n[status] " + m["status"] + "\n[exit code] " + str(m["exit_code"]) +
