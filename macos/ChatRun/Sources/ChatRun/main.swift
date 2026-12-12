@@ -111,13 +111,15 @@ private final class Pane: NSViewController {
         editor.isHorizontallyResizable = false
         editor.autoresizingMask = [.width]
         editor.textContainer?.widthTracksTextView = true
-        editor.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
-        editor.textContainerInset = NSSize(width: 10, height: 10)
+        editor.textContainerInset = NSSize(width: 14, height: 12)
         editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         editor.textColor = .labelColor
         editor.insertionPointColor = .labelColor
         editor.drawsBackground = true
-        editor.backgroundColor = .textBackgroundColor
+        editor.backgroundColor = NSColor(name: nil) { appearance in
+            let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            return dark ? NSColor(srgbRed: 0.105, green: 0.115, blue: 0.13, alpha: 1) : .textBackgroundColor
+        }
         editor.isRichText = false
         editor.importsGraphics = false
         editor.isEditable = editable
@@ -413,6 +415,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         createButton.isEnabled = false
         guard captured, !creating else { return }
         let script = input.editor.string
+        highlightHeaders(script)
         if let clipboardError { footer.stringValue = clipboardError; return }
         guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             footer.stringValue = "Input is empty."; return
@@ -451,6 +454,25 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             pending = work
             contextQueue.asyncAfter(deadline: .now() + 0.18, execute: work)
         } catch { footer.stringValue = error.localizedDescription }
+    }
+
+    // Temporary attributes leave the literal script, selection and undo history intact.
+    private func highlightHeaders(_ script: String) {
+        guard let layout = input.editor.layoutManager else { return }
+        let whole = NSRange(location: 0, length: (script as NSString).length)
+        layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: whole)
+        let source = script as NSString
+        var location = 0
+        while location < source.length {
+            let lineRange = source.lineRange(for: NSRange(location: location, length: 0))
+            let line = source.substring(with: lineRange).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !line.isEmpty {
+                guard line.hasPrefix("#") else { break }
+                layout.addTemporaryAttribute(.foregroundColor, value: NSColor.secondaryLabelColor,
+                                             forCharacterRange: lineRange)
+            }
+            location = NSMaxRange(lineRange)
+        }
     }
 
     @objc private func chooseFolder(_ sender: Any?) {
