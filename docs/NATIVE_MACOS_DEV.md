@@ -8,7 +8,7 @@ under `macos/ChatRun`; see [handoff](NATIVE_MACOS_HANDOFF.md).
 This build captures and edits clipboard text, resolves registered project
 headers against Git worktrees, displays a read-only Output pane, and resumes
 the current workspace without reading the clipboard. It deliberately cannot
-execute clipboard commands yet: shell preflight, process lifecycle and
+execute clipboard commands yet: process lifecycle and
 history are the next milestone. The Output pane explicitly states that
 execution is not connected.
 
@@ -25,7 +25,8 @@ native system material, native monospaced text views and SwiftUI headings.
 Appearance is selectable from the menu bar: System, Light or Dark.
 Dark uses a graphite editor background. Leading comments are highlighted
 without modifying the script. Full shell highlighting and ANSI rendering
-are deferred. Format warnings are advisory; no script runs in this build.
+are deferred. Format warnings are advisory; zsh -f -n checks syntax without
+running the script. No clipboard script runs in this build.
 
 ### Context
 
@@ -44,7 +45,7 @@ are deferred. Format warnings are advisory; no script runs in this build.
   The Alfred registry has not been imported or changed.
 
 Not implemented yet: arbitrary shortcut recording, full syntax highlighting,
-ANSI rendering, shell preflight, persistence of drafts, runner, cancellation,
+ANSI rendering, persistence of drafts, runner, cancellation,
 copy/report, history, or run-dependent termination veto. The app does refuse
 termination while a context mutation is active. There is no Run button until
 execution safeguards exist.
