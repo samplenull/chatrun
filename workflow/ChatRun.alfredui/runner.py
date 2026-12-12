@@ -142,13 +142,13 @@ def save_draft(state, cwd, revision, text):
     if not cwd.strip():
         raise UserError("Choose a working directory first.")
     if cwd != state["current"]:
-        raise UserError("Context changed in another window. Reload before continuing.")
+        raise UserError("Context changed in another window. Open ChatRun again.")
     d = draft(state, cwd)
     if str(d["revision"]) != revision:
-        raise UserError("Draft changed outside this window. Reload to see it; copy unsaved edits first.")
+        raise UserError("Draft changed outside this window. Open ChatRun again.")
     check_text(text)
     if d["text"] != text:
-        d.update(text=text, revision=d["revision"] + 1)
+        d.update(text=text, revision=d["revision"] + 1, append_offsets={})
     return d
 
 
@@ -159,7 +159,47 @@ def append_text(d, block):
         raise UserError("This block is already at the end of the draft.")
     text = d["text"] + ("\n\n" if d["text"] else "") + block
     check_text(text)
+    # Remember offsets only for consecutive append operations. This allows a
+    # manual edit racing an external clipboard append to preserve both.
+    offsets = d.setdefault("append_offsets", {})
+    offsets[str(d["revision"])] = len(d["text"])
     d.update(text=text, revision=d["revision"] + 1)
+
+
+def editor_ui(d):
+    return response({"editor": {"text": d["text"]}},
+                    variables={"revision": str(d["revision"]), "confirm": ""})
+
+
+def autosave(state, cwd, revision, text):
+    if not cwd or cwd != state["current"]:
+        return merge(context_ui(state), message("Select a working directory before editing.", True))
+    check_text(text)
+    d = draft(state, cwd)
+    if str(d["revision"]) == revision:
+        save_draft(state, cwd, revision, text)
+        persist(state)
+        return {"variables": {"revision": str(d["revision"]), "confirm": ""}}
+    if d["text"] == text:
+        return {"variables": {"revision": str(d["revision"]), "confirm": ""}}
+    offset = d.get("append_offsets", {}).get(revision)
+    if offset is not None:
+        suffix = d["text"][offset:]
+        if offset == 0 and text:
+            suffix = "\n\n" + suffix
+        elif not text:
+            suffix = suffix.lstrip("\n")
+        combined = text + suffix
+        check_text(combined)
+        d.update(text=combined, revision=d["revision"] + 1, append_offsets={})
+        persist(state)
+        return merge(editor_ui(d), message("Clipboard added."))
+    # Another window modified the draft, or a delayed event came from a
+    # previous run. Preserve the latest draft, and retain the attempted
+    # text privately for recovery rather than overwriting newer commands.
+    recovery = ROOT / "recovered-draft.txt"
+    recovery.write_text(text, encoding="utf-8")
+    return merge(editor_ui(d), message("Draft changed elsewhere. Your edit is saved in " + str(recovery), True))
 
 
 def clipboard():
@@ -314,7 +354,7 @@ def context_ui(state):
         "context": {"text": (cwd + ("  ·  Git: " + branch if branch else "")) if cwd else "No working directory selected"},
         "recent": {"items": items, "selected": cwd},
         "editor": {"text": d["text"]},
-    }, variables={"cwd": cwd, "revision": str(d["revision"]), "confirm": "", "dirty": "0"})
+    }, variables={"cwd": cwd, "revision": str(d["revision"]), "confirm": ""})
 
 
 def run_ui(state, ident, previous=""):
@@ -322,16 +362,14 @@ def run_ui(state, ident, previous=""):
     if not ident:
         return response({"run_status": {"text": "No runs yet", "colour": "secondaryLabelColor"},
                          "output": {"text": ""}},
-                        variables={"view_run": "", "signature": ""},
-                        pulse={"interval": 1})
+                        variables={"view_run": "", "signature": ""})
     path = run_dir(ident)
     m = metadata(path)
     stat = (path / "output.log").stat()
     signature = json.dumps([ident, m["status"], m.get("exit_code"), stat.st_size, stat.st_mtime_ns])
-    extra = {"variables": {"view_run": ident, "signature": signature},
-             "pulse": {"interval": 1}}
+    extra = {"variables": {"view_run": ident, "signature": signature}}
     if signature == previous:
-        return extra
+        return {}
     text, size = tail(path)
     rc = m.get("exit_code")
     info = m["status"].capitalize() + (" · Exit " + str(rc) if rc is not None else "")
@@ -373,26 +411,27 @@ def execute(mode, args):
             ident = active or (runs[0]["id"] if runs else "")
             return merge(context_ui(state), run_ui(state, ident))
         if mode == "poll":
-            result = run_ui(state, args[0].strip() or active, args[1])
-            # Only replace the editor when it has no unsaved user edits.
-            # A stale editor cannot submit against a newer stored revision.
-            if len(args) >= 5:
-                cwd, rev, dirty = args[2:5]
-                if cwd and cwd == state["current"]:
+            selected = args[0].strip() or active
+            result = run_ui(state, selected, args[1]) if selected else {}
+            if len(args) >= 4:
+                cwd, rev = args[2:4]
+                if cwd == state["current"] and cwd:
                     d = draft(state, cwd)
                     if str(d["revision"]) != rev:
-                        if dirty != "0":
-                            return merge(result, message("Draft updated outside this window. Copy unsaved edits before Refresh.", True))
-                        return merge(result, response(
-                            {"editor": {"text": d["text"]},
-                             "message": {"text": "Draft updated from clipboard.", "colour": "secondaryLabelColor"}},
-                            variables={"revision": str(d["revision"]), "confirm": "", "dirty": "0"}))
+                        return merge(result, editor_ui(d))
+                elif cwd != state["current"]:
+                    return merge(result, context_ui(state))
             return result
+        if mode == "autosave":
+            return autosave(state, *args)
         if mode == "switch":
             new, old, rev, text = args
             new = context_path(new)
             if old.strip():
-                save_draft(state, old, rev, text)
+                if old != state["current"]:
+                    return merge(context_ui(state), message("Context updated."))
+                if str(draft(state, old)["revision"]) == rev:
+                    save_draft(state, old, rev, text)
             state["current"] = new
             draft(state, new)
             persist(state)
@@ -401,16 +440,18 @@ def execute(mode, args):
             cwd, rev, text = args[:3]
             if mode == "start" and args[4] != cwd:
                 raise UserError("Apply the directory field with Use directory before running.")
+            if cwd == state["current"] and cwd and str(draft(state, cwd)["revision"]) != rev and mode in {"start", "append", "clear"}:
+                return merge(editor_ui(draft(state, cwd)), message("Draft updated. Review before continuing."))
             d = save_draft(state, cwd, rev, text)
             if mode == "save":
                 persist(state)
-                return merge(message(""), {"variables": {"revision": str(d["revision"]), "dirty": "0", "confirm": ""}})
+                return merge(message(""), {"variables": {"revision": str(d["revision"]), "confirm": ""}})
             if mode == "append":
                 append_text(d, clipboard())
                 persist(state)
                 return merge(context_ui(state), message("Clipboard appended."))
             if mode == "clear":
-                d.update(text="", revision=d["revision"] + 1)
+                d.update(text="", revision=d["revision"] + 1, append_offsets={})
                 persist(state)
                 return merge(context_ui(state), message("Draft cleared."))
             if active:
@@ -424,9 +465,9 @@ def execute(mode, args):
             if match and args[3] != fp:
                 persist(state)
                 return merge(message("Already run on " + match["started_at"] + ". Press Run again to confirm.", True),
-                             {"variables": {"confirm": fp, "revision": str(d["revision"]), "dirty": "0"}})
+                             {"variables": {"confirm": fp, "revision": str(d["revision"])}})
             ident = submit(state, cwd, text)
-            d.update(text="", revision=d["revision"] + 1)
+            d.update(text="", revision=d["revision"] + 1, append_offsets={})
             persist(state)
             return merge(merge(context_ui(state), run_ui(state, ident)), message(""))
         if mode == "cancel":
