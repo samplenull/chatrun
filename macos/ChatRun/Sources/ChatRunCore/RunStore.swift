@@ -140,19 +140,72 @@ public final class RunStore {
 // Strip terminal control sequences from plain reports. Never interpret OSC,
 // DCS, cursor movement, clipboard sequences, hyperlinks or device commands.
 public enum OutputText {
-    public static func plain(_ data: Data) -> String {
+    public enum Color: Equatable { case indexed(Int), rgb(Int, Int, Int) }
+    public struct Span: Equatable {
+        public let text: String
+        public let color: Color?
+        public let bold: Bool
+    }
+
+    public static func plain(_ data: Data) -> String { spans(data).map(\.text).joined() }
+
+    public static func spans(_ data: Data) -> [Span] {
         let bytes = [UInt8](data)
-        var result = Data()
+        var result: [Span] = []
+        var pending = Data()
+        var color: Color?
+        var bold = false
         var i = 0
+        var lastWasCR = false
+        func flush() {
+            guard !pending.isEmpty else { return }
+            result.append(Span(text: String(decoding: pending, as: UTF8.self), color: color, bold: bold))
+            pending.removeAll(keepingCapacity: true)
+        }
+        func sgr(_ parameters: ArraySlice<UInt8>) {
+            guard let text = String(bytes: parameters, encoding: .ascii),
+                  text.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == ";") }) else { return }
+            let parts = text.split(separator: ";", omittingEmptySubsequences: false)
+            let values = parts.isEmpty ? [0] : parts.map { $0.isEmpty ? 0 : (Int($0) ?? -1) }
+            var j = 0
+            while j < values.count {
+                let value = values[j]; j += 1
+                switch value {
+                case 0: color = nil; bold = false
+                case 1: bold = true
+                case 22: bold = false
+                case 30...37: color = .indexed(value - 30)
+                case 90...97: color = .indexed(value - 90 + 8)
+                case 39: color = nil
+                case 38, 48:
+                    guard j < values.count else { return }
+                    let mode = values[j]; j += 1
+                    if mode == 5, j < values.count {
+                        let index = values[j]; j += 1
+                        if value == 38, (0...255).contains(index) { color = .indexed(index) }
+                    } else if mode == 2, j + 2 < values.count {
+                        let rgb = Array(values[j..<j+3]); j += 3
+                        if value == 38, rgb.allSatisfy({ (0...255).contains($0) }) {
+                            color = .rgb(rgb[0], rgb[1], rgb[2])
+                        }
+                    } else { return }
+                default: break
+                }
+            }
+        }
         while i < bytes.count {
             let byte = bytes[i]; i += 1
             if byte == 27 {
                 guard i < bytes.count else { break }
                 let kind = bytes[i]; i += 1
                 if kind == 91 {
+                    let start = i
                     while i < bytes.count {
                         let b = bytes[i]; i += 1
-                        if b >= 0x40 && b <= 0x7e { break }
+                        if b >= 0x40 && b <= 0x7e {
+                            if b == 109 { flush(); sgr(bytes[start..<i-1]) }
+                            break
+                        }
                     }
                 } else if [UInt8(93), 80, 88, 94, 95].contains(kind) {
                     while i < bytes.count {
@@ -161,14 +214,19 @@ public enum OutputText {
                         if b == 27, i < bytes.count, bytes[i] == 92 { i += 1; break }
                     }
                 } else {
-                    // Other ESC sequences may include intermediate bytes.
                     var b = kind
                     while b >= 0x20 && b <= 0x2f && i < bytes.count { b = bytes[i]; i += 1 }
                 }
-            } else if byte == 9 || byte == 10 || byte == 13 || (byte >= 32 && byte != 127) {
-                result.append(byte)
+            } else if byte == 13 {
+                pending.append(10); lastWasCR = true
+            } else if byte == 10 {
+                if !lastWasCR { pending.append(byte) }
+                lastWasCR = false
+            } else if byte == 9 || (byte >= 32 && byte != 127) {
+                pending.append(byte); lastWasCR = false
             }
         }
-        return String(decoding: result, as: UTF8.self).replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        flush()
+        return result
     }
 }
