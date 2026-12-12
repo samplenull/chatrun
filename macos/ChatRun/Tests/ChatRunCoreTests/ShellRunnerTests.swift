@@ -137,8 +137,12 @@ final class ShellRunnerTests: XCTestCase {
             case .rejected: finished.fulfill()
             }
         }
-        // Ignore TERM in both parent and child; KILL must terminate the run's own group.
-        runner.start(script: "trap '' TERM\n(sleep 30) &\nprintf 'started\\n'\nwait\nprintf 'not reached\\n'",
+        // A real external POSIX shell replaces zsh and sets its own TERM
+        // disposition before announcing readiness; zsh's wait/trap behavior
+        // must not turn this into a test of shell-specific wait semantics.
+        runner.start(script: """
+        exec /bin/sh -c 'trap "" TERM; printf "started\\n"; /bin/sleep 30; printf "not reached\\n"'
+        """,
                      expected: target, projects: [:], chosen: target.path)
         wait(for: [ready], timeout: 8)
         runner.stop()
