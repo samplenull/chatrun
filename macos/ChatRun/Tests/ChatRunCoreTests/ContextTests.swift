@@ -82,6 +82,57 @@ final class ContextTests: XCTestCase {
         XCTAssertThrowsError(try Context.validateScript(String(repeating: "x", count: 60 * 1024 + 1)))
     }
 
+    func testCreateNewBranchFromBaseAndRemoteTrackingRef() throws {
+        let project = try Context.register(name: "Demo", selected: primary.path)
+        let options = try Context.branchOptions(project: project, branch: "new-branch")
+        XCTAssertFalse(options.localExists)
+        XCTAssertTrue(options.remotes.isEmpty)
+        XCTAssertTrue(options.bases.contains("refs/heads/main"))
+        let headers = try Headers.parse("# Project: Demo\n# Worktree: new tree\n# Branch: new-branch")
+        let path = root.appendingPathComponent("new tree").path
+        XCTAssertThrowsError(try Context.createWorktree(project: project, headers: headers, destination: path))
+        let target = try Context.createWorktree(project: project, headers: headers, destination: path, baseRef: "refs/heads/main")
+        XCTAssertEqual(target.branch, "new-branch")
+
+        // Model a fetched remote branch without any network operation.
+        try git(["remote", "add", "origin", primary.path])
+        try git(["update-ref", "refs/remotes/origin/remote-feature", "refs/heads/main"])
+        let remoteOptions = try Context.branchOptions(project: project, branch: "remote-feature")
+        XCTAssertEqual(remoteOptions.remotes, ["origin"])
+        let remoteHeaders = try Headers.parse("# Project: Demo\n# Branch: remote-feature")
+        let remoteTarget = try Context.createWorktree(project: project, headers: remoteHeaders,
+            destination: root.appendingPathComponent("remote tree").path, remote: "origin")
+        XCTAssertEqual(remoteTarget.branch, "remote-feature")
+    }
+
+    func testAlfredImportOnlyMergesValidatedAliases() throws {
+        let project = try Context.register(name: "Demo", selected: primary.path)
+        let state = root.appendingPathComponent("state.json")
+        let original: [String: Any] = [
+            "projects": [
+                "demo": ["name": "Demo", "root": project.root, "common": project.common ?? ""],
+                "wrong": ["name": "Wrong", "root": project.root, "common": "/not-the-git-directory"],
+                "missing": ["name": "Missing", "root": "/does-not-exist", "common": ""]
+            ],
+            "drafts": ["malicious": ["text": "touch should-not-run"]],
+            "active": "unrelated"
+        ]
+        let data = try JSONSerialization.data(withJSONObject: original)
+        try data.write(to: state)
+        let store = ProjectStore(directory: root.appendingPathComponent("native"))
+        let plan = try store.previewAlfredImport(from: state, existing: [:])
+        XCTAssertEqual(plan.imported, ["Demo"])
+        XCTAssertEqual(plan.skipped, 2)
+        XCTAssertEqual(plan.projects, ["demo": project])
+        XCTAssertEqual(try store.load(), [:])
+        try store.save(plan.projects)
+        XCTAssertEqual(try store.load(), ["demo": project])
+        XCTAssertEqual(try Data(contentsOf: state), data)
+        let repeated = try store.previewAlfredImport(from: state, existing: plan.projects)
+        XCTAssertTrue(repeated.imported.isEmpty)
+        XCTAssertEqual(repeated.skipped, 3)
+    }
+
     func testStoreAndAdvisoryFormats() throws {
         let project = try Context.register(name: "Demo", selected: primary.path)
         let store = ProjectStore(directory: root.appendingPathComponent("data"))
