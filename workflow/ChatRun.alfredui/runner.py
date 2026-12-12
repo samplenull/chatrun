@@ -310,7 +310,7 @@ def input_context(state, cwd, text, d):
         target = resolve_context(state, headers, d.get("manual_context", ""))
         if target != cwd:
             raise UserError("Input targets " + target + ". Select the matching directory.")
-    elif d.get("captured") and d.get("manual_context") != cwd:
+    elif d.get("manual_context") != cwd:
         raise UserError("No Project header. Select a working directory for this input.")
     if not cwd or context_path(cwd) != cwd:
         raise UserError("Choose a valid working directory.")
@@ -445,6 +445,10 @@ def fingerprint(cwd, text):
 
 
 def submit(state, cwd, text):
+    headers = input_context(state, cwd, text, draft(state, cwd))
+    actual_branch = git_branch(cwd)
+    if headers.get("branch") and headers["branch"] != actual_branch:
+        raise UserError("Git branch changed before submission.")
     if active_run(state):
         raise UserError("A run is already active.")
     ident = uuid.uuid4().hex
@@ -453,7 +457,7 @@ def submit(state, cwd, text):
     (path / "script.sh").write_text(text, encoding="utf-8")
     (path / "output.log").touch()
     m = {"id": ident, "cwd": cwd, "session_id": draft(state, cwd).setdefault("session_id", uuid.uuid4().hex),
-         "branch": git_branch(cwd), "git_common": common_dir(cwd), "shell": SHELL,
+         "branch": actual_branch, "git_common": common_dir(cwd), "shell": SHELL,
          "fingerprint": fingerprint(cwd, text), "status": "starting",
          "started_at": now(), "exit_code": None}
     write(path / "metadata.json", m)
@@ -493,7 +497,7 @@ def worker(ident, lease_fd):
             raise UserError("Working directory changed before execution.")
         if "git_common" in m and common_dir(m["cwd"]) != m["git_common"]:
             raise UserError("Git repository changed before execution.")
-        if m.get("branch") and git_branch(m["cwd"]) != m["branch"]:
+        if "branch" in m and git_branch(m["cwd"]) != m["branch"]:
             raise UserError("Git branch changed before execution.")
         env = dict(os.environ)
         # Remove Alfred-specific metadata and our UI variables from the child environment.
@@ -627,8 +631,6 @@ def context_ui(state):
     except UserError:
         project = ""
     title = ("Project: " + project + "  ·  " if project else "") + (cwd + ("  ·  Git: " + branch if branch else "") if cwd else "Select a directory")
-    if problem:
-        title += "  ·  " + problem
     return response({
         "directory": {"text": cwd},
         "context": {"text": title},
@@ -776,6 +778,8 @@ def execute(mode, args):
                                                "run": {"enabled": bool(cwd) and not problem}}))
             if before and not current_run(state):
                 result = merge(result, run_ui(state, ""))
+                if problem:
+                    result = merge(result, response({"run": {"enabled": False}}))
             return result
         if mode == "switch":
             if active:
@@ -783,7 +787,7 @@ def execute(mode, args):
             new, old, rev, text = args[:4]
             inspection = args[4].strip() if len(args) > 4 else ""
             new = context_path(new)
-            if not inspection and old == state["current"] and draft(state, old).get("captured"):
+            if not inspection and old == state["current"] and (draft(state, old).get("captured") or (text.strip() and (not old or snippet_context(text)))):
                 d = draft(state, old)
                 if str(d["revision"]) != rev:
                     return merge(workspace_ui(state), message("Input changed. Review before selecting a directory."))
@@ -815,7 +819,7 @@ def execute(mode, args):
                 if not inspection and str(draft(state, old)["revision"]) == rev:
                     save_draft(state, old, rev, text)
             state["current"] = new
-            draft(state, new)
+            draft(state, new)["manual_context"] = new
             persist(state)
             return merge(workspace_ui(state), message(""))
         if mode in {"save", "append", "start", "clear"}:
