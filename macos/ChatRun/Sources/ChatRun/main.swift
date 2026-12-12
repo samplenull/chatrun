@@ -400,6 +400,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         UserDefaults.standard.set(choice.rawValue, forKey: "appearance")
         NSApp.appearance = choice.value
         if captured { highlightScript(input.editor.string) }
+        if workspace != nil { renderCurrentOutput() }
         rebuildMenu()
     }
 
@@ -544,6 +545,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         chosen = nil
         lastHeaders = nil
         refreshContext()
+        workspace?.makeFirstResponder(input.editor)
     }
 
     @objc private func resume(_ sender: Any?) { showWorkspace() }
@@ -750,6 +752,403 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         alert.beginSheetModal(for: workspace)
     }
 
+
+    // MARK: - Execution controls and unified system toolbar
+
+    private func configureExecutionControls() {
+        for (button, selector, symbol, help) in [
+            (runButton, #selector(runCommand(_:)), "play.fill", "Run (⌘↩)"),
+            (copyButton, #selector(copyAndClose(_:)), "doc.on.doc", "Copy report and close (⌘⇧↩)"),
+            (stopButton, #selector(stopCommand(_:)), "stop.fill", "Stop the active process group")
+        ] {
+            button.target = self
+            button.action = selector
+            button.bezelStyle = .rounded
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            button.imagePosition = .imageLeading
+            button.toolTip = help
+            button.sizeToFit()
+        }
+        stopButton.controlSize = .small
+        stopButton.contentTintColor = .systemRed
+        stopButton.isHidden = true
+        statusLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.lineBreakMode = .byTruncatingTail
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            spinner.widthAnchor.constraint(equalToConstant: 16),
+            spinner.heightAnchor.constraint(equalToConstant: 16)
+        ])
+        spinner.isHidden = true
+        historyPicker.controlSize = .small
+        historyPicker.target = self
+        historyPicker.action = #selector(selectHistory(_:))
+        historyPicker.setAccessibilityLabel("Run history")
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [captureID, .flexibleSpace, runID, copyID, rawID, logID]
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [captureID, .flexibleSpace, rawID, logID, runID, copyID]
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        let item = NSToolbarItem(itemIdentifier: identifier)
+        item.autovalidates = false
+        if identifier == runID || identifier == copyID {
+            let button = identifier == runID ? runButton : copyButton
+            item.label = button.title
+            item.paletteLabel = button.title
+            item.toolTip = button.toolTip
+            item.view = button
+            return item
+        }
+        let configuration: (String, String, Selector)
+        switch identifier {
+        case captureID: configuration = ("Capture", "clipboard", #selector(capture(_:)))
+        case rawID: configuration = ("Copy Raw", "doc.on.clipboard", #selector(copyRawOutput(_:)))
+        case logID: configuration = ("Full Log", "doc.text.magnifyingglass", #selector(revealLog(_:)))
+        default: return nil
+        }
+        item.label = configuration.0
+        item.paletteLabel = configuration.0
+        item.toolTip = configuration.0
+        item.image = NSImage(systemSymbolName: configuration.1, accessibilityDescription: configuration.0)
+        item.target = self
+        item.action = configuration.2
+        item.isEnabled = identifier == captureID
+        return item
+    }
+
+    private var displayedRecord: RunRecord? { inspection ?? currentRecord }
+    private var canRun: Bool {
+        target != nil && runner != nil && !running && !creating && !rawCopyInProgress && inspection == nil
+    }
+
+    private func updateActions() {
+        let warning = captured && inspection == nil ? Context.formatWarning(input.editor.string) : nil
+        runButton.title = warning == nil ? "Run" : "Run Anyway"
+        runButton.sizeToFit()
+        runButton.isEnabled = canRun
+        let hasResult = displayedRecord.map { !$0.status.active } ?? false
+        let canCopy = hasResult && runStore != nil && !running && !creating && !rawCopyInProgress
+        copyButton.isEnabled = canCopy
+        historyPicker.isEnabled = !running && !creating && !rawCopyInProgress && !records.isEmpty
+        stopButton.isHidden = !running
+        stopButton.isEnabled = running && activeRecord?.status != .cancelling
+        for item in workspace?.toolbar?.items ?? [] {
+            if item.itemIdentifier == rawID || item.itemIdentifier == logID { item.isEnabled = canCopy }
+            if item.itemIdentifier == captureID { item.isEnabled = !running && !creating && !rawCopyInProgress }
+            if item.itemIdentifier == runID { item.isEnabled = runButton.isEnabled; item.label = runButton.title }
+            if item.itemIdentifier == copyID { item.isEnabled = copyButton.isEnabled }
+        }
+        if let runStoreError, !running, captured, target != nil {
+            footer.stringValue = "Run storage unavailable: " + runStoreError
+        }
+        updateStatus()
+    }
+
+    @objc private func runCommand(_ sender: Any?) {
+        guard canRun, let runner, let expected = target, let window = workspace,
+              window.attachedSheet == nil else { return }
+        let script = input.editor.string
+        if let warning = Context.formatWarning(script) {
+            let token = revision
+            let alert = NSAlert()
+            alert.messageText = "Run this input anyway?"
+            alert.informativeText = warning + " Shell syntax and context will still be checked."
+            alert.addButton(withTitle: "Run Anyway")
+            alert.addButton(withTitle: "Cancel")
+            alert.beginSheetModal(for: window) { [weak self] response in
+                guard let self, response == .alertFirstButtonReturn, self.revision == token,
+                      self.canRun, self.target == expected, self.input.editor.string == script else { return }
+                self.beginRun(runner, script: script, expected: expected)
+            }
+        } else {
+            beginRun(runner, script: script, expected: expected)
+        }
+    }
+
+    private func beginRun(_ runner: ShellRunner, script: String, expected: Target) {
+        pending?.cancel()
+        revision += 1
+        clearResult()
+        running = true
+        launchTime = Date()
+        input.editor.isEditable = false
+        chooseButton.isEnabled = false
+        createButton.isEnabled = false
+        footer.stringValue = [lastHeaders?.project, expected.path, expected.branch].compactMap { $0 }.joined(separator: "  ·  ")
+        updateActions()
+        updateElapsedTimer()
+        runner.start(script: script, expected: expected, projects: projects, chosen: chosen)
+    }
+
+    @objc private func stopCommand(_ sender: Any?) {
+        guard running else { return }
+        stopButton.isEnabled = false
+        statusLabel.stringValue = "Stopping…"
+        runner?.stop()
+    }
+
+    private func handleRunEvent(_ event: ShellRunner.Event) {
+        switch event {
+        case .rejected(let reason):
+            running = false
+            activeRecord = nil
+            launchTime = nil
+            input.editor.isEditable = true
+            updateElapsedTimer()
+            refreshContext()
+            footer.stringValue = reason
+            footer.toolTip = reason
+            if workspace?.isVisible == true { presentError(ContextError(reason)) }
+        case .update(let record, let data, let truncated):
+            guard running else { return }
+            activeRecord = record
+            currentData = data
+            currentTruncated = truncated
+            if !record.status.active {
+                running = false
+                activeRecord = nil
+                launchTime = nil
+                currentRecord = record
+                records.removeAll { $0.id == record.id }
+                records.insert(record, at: 0)
+                input.editor.isEditable = true
+                rebuildHistory()
+                completionFocus = true
+                let hint = lastRunDescription(record)
+                footer.stringValue = [record.project, record.target.path, record.target.branch, hint, record.error]
+                    .compactMap { $0 }.joined(separator: "  ·  ")
+                footer.toolTip = footer.stringValue
+                refreshContext()
+            }
+            renderCurrentOutput()
+            updateActions()
+            updateElapsedTimer()
+            if !running, let window = workspace, window.isVisible { window.makeFirstResponder(copyButton) }
+        }
+    }
+
+    private func clearResult() {
+        currentRecord = nil
+        activeRecord = nil
+        currentData = Data()
+        currentTruncated = false
+        completionFocus = false
+        if workspace != nil { renderCurrentOutput() }
+    }
+
+    private func renderCurrentOutput() {
+        let data = inspection == nil ? currentData : inspectionData
+        let truncated = inspection == nil ? currentTruncated : inspectionTruncated
+        output.display(OutputAppearance.attributed(data, truncated: truncated, fontSize: CGFloat(fontSize)))
+    }
+
+    private func updateStatus() {
+        if running {
+            let elapsed = Date().timeIntervalSince(activeRecord?.startedAt ?? launchTime ?? Date())
+            let state = activeRecord?.status == .cancelling ? "Stopping" :
+                (activeRecord?.status == .running ? "Running" : "Starting")
+            statusLabel.stringValue = state + " · " + durationLabel(elapsed)
+            statusLabel.textColor = .labelColor
+        } else if let record = displayedRecord {
+            let exit = record.exitCode.map { "Exit \($0)" } ?? "No exit status"
+            let duration = record.duration.map { durationLabel($0) } ?? "Unknown duration"
+            statusLabel.stringValue = record.status.rawValue.capitalized + " · " + exit + " · " + duration
+            switch record.status {
+            case .succeeded: statusLabel.textColor = .systemGreen
+            case .failed, .interrupted: statusLabel.textColor = .systemOrange
+            default: statusLabel.textColor = .secondaryLabelColor
+            }
+        } else {
+            statusLabel.stringValue = "Ready"
+            statusLabel.textColor = .secondaryLabelColor
+        }
+    }
+
+    private func durationLabel(_ duration: TimeInterval) -> String {
+        let seconds = max(0, Int(duration))
+        if seconds >= 60 { return String(format: "%d:%02d", seconds / 60, seconds % 60) }
+        return String(format: "%.1fs", max(0, duration))
+    }
+
+    private func updateElapsedTimer() {
+        let visible = running && workspace?.isVisible == true
+        spinner.isHidden = !visible
+        if visible {
+            spinner.startAnimation(nil)
+            if elapsedTimer == nil {
+                elapsedTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.updateStatus() }
+            }
+        } else {
+            spinner.stopAnimation(nil)
+            elapsedTimer?.invalidate()
+            elapsedTimer = nil
+        }
+    }
+
+    // MARK: - Immutable history and reports
+
+    private func lastRunDescription(_ record: RunRecord) -> String {
+        let date = record.finishedAt ?? record.startedAt
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        let relative = formatter.localizedString(for: date, relativeTo: Date())
+        let exit = record.exitCode.map { "Exit \($0)" } ?? record.status.rawValue.capitalized
+        return "Last run \(relative) (\(date.formatted(date: .abbreviated, time: .shortened))) · \(exit)"
+    }
+
+    private func rebuildHistory() {
+        historyPicker.removeAllItems()
+        historyPicker.addItem(withTitle: "Current Input")
+        for record in records.prefix(100) {
+            let project = record.project ?? URL(fileURLWithPath: record.target.path).lastPathComponent
+            let date = record.startedAt.formatted(date: .abbreviated, time: .shortened)
+            let title = "\(project) · \(date) · \(record.status.rawValue.capitalized)"
+            // Add menu items directly: identical titles must not collapse.
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.representedObject = record.id.uuidString
+            historyPicker.menu?.addItem(item)
+        }
+        if let inspection,
+           let index = historyPicker.itemArray.firstIndex(where: { ($0.representedObject as? String) == inspection.id.uuidString }) {
+            historyPicker.selectItem(at: index)
+        } else { historyPicker.selectItem(at: 0) }
+        historyPicker.isEnabled = !running && !creating && !records.isEmpty
+    }
+
+    @objc private func selectHistory(_ sender: NSPopUpButton) {
+        guard !running, !creating, !rawCopyInProgress, let store = runStore else { rebuildHistory(); return }
+        guard let id = sender.selectedItem?.representedObject as? String,
+              let record = records.first(where: { $0.id.uuidString == id }) else {
+            restoreDraft()
+            return
+        }
+        pending?.cancel()
+        revision += 1
+        if inspection == nil { savedDraft = input.editor.string }
+        setBusy(true)
+        completionFocus = false
+        contextQueue.async {
+            let loaded = Result { () -> (String, Data, Bool) in
+                let script = try store.script(record.id)
+                let data = try store.preview(record.id)
+                let size = (try FileManager.default.attributesOfItem(atPath: store.logURL(record.id).path)[.size] as? NSNumber)?.uint64Value ?? 0
+                return (script, data, size > UInt64(RunStore.previewLimit))
+            }
+            DispatchQueue.main.async {
+                switch loaded {
+                case .success(let (script, data, truncated)):
+                    self.inspection = record
+                    self.inspectionData = data
+                    self.inspectionTruncated = truncated
+                    self.input.editor.string = script
+                    self.highlightScript(script)
+                    self.setBusy(false)
+                    self.input.editor.isEditable = false
+                    self.footer.stringValue = ["Viewing saved run", record.project, record.target.path, record.target.branch, record.error]
+                        .compactMap { $0 }.joined(separator: "  ·  ")
+                    self.footer.toolTip = self.footer.stringValue
+                    self.renderCurrentOutput()
+                    self.updateActions()
+                case .failure(let error):
+                    self.setBusy(false)
+                    self.rebuildHistory()
+                    self.presentError(error)
+                }
+            }
+        }
+    }
+
+    private func restoreDraft() {
+        guard inspection != nil else { rebuildHistory(); return }
+        inspection = nil
+        inspectionData = Data()
+        inspectionTruncated = false
+        input.editor.string = savedDraft ?? ""
+        savedDraft = nil
+        input.editor.isEditable = true
+        completionFocus = currentRecord != nil
+        rebuildHistory()
+        renderCurrentOutput()
+        refreshContext()
+        workspace?.makeFirstResponder(input.editor)
+    }
+
+    @objc private func copyAndClose(_ sender: Any?) {
+        guard copyButton.isEnabled, let record = displayedRecord, let store = runStore else { return }
+        let historical = inspection != nil
+        rawCopyInProgress = true
+        updateActions()
+        contextQueue.async {
+            let result = Result { try store.report(record) }
+            DispatchQueue.main.async {
+                self.rawCopyInProgress = false
+                switch result {
+                case .success(let report):
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    guard pasteboard.setString(report, forType: .string) else {
+                        self.updateActions()
+                        self.presentError(ContextError("Cannot write report to clipboard."))
+                        return
+                    }
+                    if historical { self.restoreDraft() }
+                    else {
+                        self.clearResult()
+                        self.captured = false
+                        self.input.editor.string = ""
+                        self.chosen = nil
+                        self.lastHeaders = nil
+                        self.target = nil
+                        self.chooseButton.isEnabled = false
+                        self.createButton.isEnabled = false
+                        self.footer.stringValue = "Capture a shell snippet to begin."
+                    }
+                    self.updateActions()
+                    self.dismiss()
+                case .failure(let error): self.updateActions(); self.presentError(error)
+                }
+            }
+        }
+    }
+
+    @objc private func copyRawOutput(_ sender: Any?) {
+        guard !running, !creating, !rawCopyInProgress, let record = displayedRecord, let store = runStore else { return }
+        rawCopyInProgress = true
+        updateActions()
+        contextQueue.async {
+            let result = Result { try store.rawOutput(record.id) }
+            DispatchQueue.main.async {
+                self.rawCopyInProgress = false
+                self.updateActions()
+                switch result {
+                case .success(let data):
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    if !pasteboard.setString(String(decoding: data, as: UTF8.self), forType: .string) {
+                        self.presentError(ContextError("Cannot copy raw output."))
+                    }
+                case .failure(let error): self.presentError(error)
+                }
+            }
+        }
+    }
+
+    @objc private func revealLog(_ sender: Any?) {
+        guard !running, !creating, let record = displayedRecord, let store = runStore else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([store.logURL(record.id)])
+    }
+
     private func dismiss() {
         guard workspace?.attachedSheet == nil, modalDepth == 0 else { return }
         workspace?.orderOut(nil)
@@ -799,7 +1198,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
     }
 
-    @objc private func quit(_ sender: Any?) { NSApp.terminate(nil) }
+    @objc private func quit(_ sender: Any?) {
+        if running {
+            showWorkspace()
+            presentError(ContextError("A command is running. Stop it or wait for completion before quitting."))
+        } else { NSApp.terminate(nil) }
+    }
 }
 
 let app = NSApplication.shared
