@@ -190,12 +190,163 @@ def context_path(value):
 def git_branch(cwd):
     if not cwd:
         return ""
+    return git_context(cwd, "symbolic-ref", "--quiet", "--short", "HEAD").strip()
+
+
+def snippet_context(text):
+    """Read literal metadata only in the leading comment block."""
+    result = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if not line.startswith("#"):
+            break
+        match = re.fullmatch(r"#\s*(Project|Worktree|Branch)\s*:\s*(.*)", line, re.IGNORECASE)
+        if not match:
+            continue
+        key, value = match.group(1).lower(), match.group(2).strip()
+        if not value or key in result:
+            raise UserError("Empty or duplicate " + key.title() + " header.")
+        result[key] = value
+    if ("worktree" in result or "branch" in result) and "project" not in result:
+        raise UserError("Worktree and Branch require a Project header.")
+    return result
+
+
+def git_context(cwd, *args):
+    env = {k: v for k, v in os.environ.items() if k not in
+           {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE"}}
     try:
-        p = subprocess.run(["/usr/bin/git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"],
-                           capture_output=True, text=True, timeout=2)
-        return p.stdout.strip() if p.returncode == 0 else ""
+        p = subprocess.run(["/usr/bin/git", "-C", cwd, *args],
+                           capture_output=True, text=True, timeout=3, env=env)
+        return p.stdout if p.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired):
         return ""
+
+
+def common_dir(cwd):
+    value = git_context(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+    return str(Path(value).resolve()) if value else ""
+
+
+def worktrees(cwd):
+    raw = git_context(cwd, "worktree", "list", "--porcelain", "-z")
+    result = []
+    for record in raw.split("\0\0"):
+        fields = {}
+        for line in record.split("\0"):
+            key, _, value = line.partition(" ")
+            fields[key] = value
+        if "worktree" in fields and "bare" not in fields and "prunable" not in fields:
+            p = Path(fields["worktree"]).resolve()
+            if p.is_dir():
+                result.append({"path": str(p), "branch": fields.get("branch", "").removeprefix("refs/heads/")})
+    return result
+
+
+def project_entry(name, selected):
+    selected = context_path(selected)
+    common = common_dir(selected)
+    if common:
+        trees = worktrees(selected)
+        if not trees or selected not in {item["path"] for item in trees}:
+            raise UserError("Choose the root of a Git worktree, not a subdirectory.")
+        root = trees[0]["path"]
+    else:
+        root = selected
+    return {"name": name, "root": root, "common": common}
+
+
+def resolve_context(state, headers, chosen=""):
+    project = headers.get("project")
+    if not project:
+        if chosen:
+            return context_path(chosen)
+        raise UserError("No Project header. Select a working directory for this input.")
+    entry = state.get("projects", {}).get(project.casefold())
+    if not entry:
+        raise UserError("Unregistered project: " + project + ". Choose its directory once.")
+    root = context_path(entry["root"])
+    common = common_dir(root)
+    if common != entry.get("common", ""):
+        raise UserError("Registered repository identity changed: " + project)
+    branch = headers.get("branch")
+    wanted = headers.get("worktree")
+    if not common:
+        if wanted or branch:
+            raise UserError("Project is not a Git repository: " + project)
+        candidates = [{"path": root, "branch": ""}]
+    else:
+        candidates = worktrees(root)
+        if not candidates:
+            raise UserError("Cannot discover Git worktrees for " + project)
+        if wanted:
+            if wanted.startswith(("/", "~/")):
+                target = str(Path(wanted).expanduser().resolve())
+                candidates = [item for item in candidates if item["path"] == target]
+            else:
+                candidates = [item for item in candidates if Path(item["path"]).name == wanted]
+        if branch:
+            candidates = [item for item in candidates if item["branch"] == branch]
+        if not wanted and not branch:
+            candidates = [item for item in candidates if item["path"] == root]
+    if chosen and len(candidates) > 1:
+        candidates = [item for item in candidates if item["path"] == chosen]
+    if len(candidates) != 1:
+        raise UserError(("Ambiguous worktree" if candidates else "No matching worktree") +
+                        " for " + project + ". Check Worktree and Branch.")
+    target = candidates[0]["path"]
+    if common and common_dir(target) != common:
+        raise UserError("Worktree belongs to a different repository.")
+    if branch and git_branch(target) != branch:
+        raise UserError("Git branch changed: expected " + branch)
+    return target
+
+
+def input_context(state, cwd, text, d):
+    headers = snippet_context(text)
+    if headers:
+        target = resolve_context(state, headers, d.get("manual_context", ""))
+        if target != cwd:
+            raise UserError("Input targets " + target + ". Select the matching directory.")
+    elif d.get("captured") and d.get("manual_context") != cwd:
+        raise UserError("No Project header. Select a working directory for this input.")
+    if not cwd or context_path(cwd) != cwd:
+        raise UserError("Choose a valid working directory.")
+    return headers
+
+
+def context_problem(state, cwd, d):
+    try:
+        input_context(state, cwd, d["text"], d)
+        return ""
+    except UserError as exc:
+        return str(exc)
+
+
+def preserve_input(d, replacement):
+    if d["text"] and d["text"] != replacement and not d.get("run_id"):
+        (ROOT / "recovered-draft.txt").write_text(d["text"], encoding="utf-8")
+
+
+def capture_input(state, text):
+    check_text(text)
+    if not text.strip():
+        raise UserError("Clipboard is empty.")
+    old = draft(state, state["current"])
+    preserve_input(old, text)
+    try:
+        target = resolve_context(state, snippet_context(text))
+    except UserError:
+        target = ""
+    d = draft(state, target)
+    if d is not old:
+        preserve_input(d, text)
+    reset_session(d)
+    d.update(text=text, captured=True, manual_context="")
+    state["current"] = target
+    persist(state)
 
 
 def draft(state, cwd):
@@ -210,7 +361,7 @@ def check_text(text):
 
 
 def save_draft(state, cwd, revision, text):
-    if not cwd.strip():
+    if not cwd.strip() and not draft(state, cwd).get("captured"):
         raise UserError("Choose a working directory first.")
     if cwd != state["current"]:
         raise UserError("Context changed in another window. Open ChatRun again.")
@@ -243,7 +394,7 @@ def editor_ui(d):
 
 
 def autosave(state, cwd, revision, text):
-    if not cwd:
+    if not cwd and not draft(state, cwd).get("captured"):
         return message("Select a working directory before editing.", True)
     if cwd != state["current"]:
         return merge(context_ui(state), message("Working directory changed.", True))
@@ -302,7 +453,7 @@ def submit(state, cwd, text):
     (path / "script.sh").write_text(text, encoding="utf-8")
     (path / "output.log").touch()
     m = {"id": ident, "cwd": cwd, "session_id": draft(state, cwd).setdefault("session_id", uuid.uuid4().hex),
-         "branch": git_branch(cwd), "shell": SHELL,
+         "branch": git_branch(cwd), "git_common": common_dir(cwd), "shell": SHELL,
          "fingerprint": fingerprint(cwd, text), "status": "starting",
          "started_at": now(), "exit_code": None}
     write(path / "metadata.json", m)
@@ -338,10 +489,17 @@ def worker(ident, lease_fd):
         if (path / "cancel").exists():
             m.update(status="cancelled")
             return
+        if context_path(m["cwd"]) != m["cwd"]:
+            raise UserError("Working directory changed before execution.")
+        if "git_common" in m and common_dir(m["cwd"]) != m["git_common"]:
+            raise UserError("Git repository changed before execution.")
+        if m.get("branch") and git_branch(m["cwd"]) != m["branch"]:
+            raise UserError("Git branch changed before execution.")
         env = dict(os.environ)
         # Remove Alfred-specific metadata and our UI variables from the child environment.
         env = {k: v for k, v in env.items() if not k.startswith("alfred_") and k not in
-               {"cwd", "revision", "confirm", "view_run", "signature", "dirty"}}
+               {"cwd", "revision", "confirm", "view_run", "signature", "dirty", "inspection",
+                "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE"}}
         env.setdefault("PYTHONUNBUFFERED", "1")
         with (path / "output.log").open("ab", buffering=0) as log:
             proc = subprocess.Popen([m["shell"], "-l", "-e", "-o", "pipefail",
@@ -421,7 +579,7 @@ def merge(a, b):
 
 def reset_session(d):
     d.update(text="", revision=d["revision"] + 1, append_offsets={},
-             run_id="", session_id=uuid.uuid4().hex)
+             run_id="", session_id=uuid.uuid4().hex, captured=False, manual_context="")
 
 
 def current_run(state):
@@ -448,18 +606,33 @@ def run_items(state):
 
 
 def workspace_ui(state):
-    return merge(merge(context_ui(state), run_ui(state, current_run(state))), theme_ui(state))
+    result = merge(merge(context_ui(state), run_ui(state, current_run(state))), theme_ui(state))
+    cwd = state["current"]
+    if context_problem(state, cwd, draft(state, cwd)):
+        result = merge(result, response({"run": {"enabled": False}}))
+    return result
 
 
 def context_ui(state):
     cwd = state["current"]
-    d = draft(state, cwd) if cwd else {"text": "", "revision": 0}
+    d = draft(state, cwd)
     items = [{"text": "Choose a project…", "value": ""}]
-    items.extend({"text": Path(p).name + " — " + p, "value": p} for p in state["drafts"] if p)
+    registered = {entry["root"]: entry["name"] for entry in state.get("projects", {}).values()}
+    paths = sorted(({p for p in state["drafts"] if p} | registered.keys()))
+    items.extend({"text": registered.get(p, Path(p).name) + " — " + p, "value": p} for p in paths)
     branch = git_branch(cwd)
+    problem = context_problem(state, cwd, d)
+    try:
+        project = snippet_context(d["text"]).get("project", "")
+    except UserError:
+        project = ""
+    title = ("Project: " + project + "  ·  " if project else "") + (cwd + ("  ·  Git: " + branch if branch else "") if cwd else "Select a directory")
+    if problem:
+        title += "  ·  " + problem
     return response({
         "directory": {"text": cwd},
-        "context": {"text": (cwd + ("  ·  Git: " + branch if branch else "")) if cwd else "No working directory selected"},
+        "context": {"text": title},
+        "context_warning": {"text": problem, "hidden": not bool(problem)},
         "recent": {"items": items, "selected": cwd},
         "editor": {"text": d["text"], "editable": not bool(active_run(state))},
         "run_picker": {"items": run_items(state), "selected": ""},
@@ -471,7 +644,7 @@ def run_ui(state, ident, previous="", inspection=""):
     active = active_run(state)
     p = theme(state)
     controls = {
-        "run": {"enabled": not active and not inspection},
+        "run": {"enabled": not active and not inspection and bool(state["current"])},
         "clear": {"enabled": not active and not inspection},
         "new_session": {"enabled": not active},
         "editor": {"editable": not active and not inspection},
@@ -530,22 +703,7 @@ def execute(mode, args):
         if mode == "capture-open":
             if active:
                 raise UserError("A run is active. Finish or cancel it before loading new input.")
-            cwd = state["current"]
-            if not cwd:
-                raise UserError("Choose a working directory first, then use the capture shortcut.")
-            context_path(cwd)
-            text = clipboard()
-            check_text(text)
-            if not text.strip():
-                raise UserError("Clipboard is empty.")
-            d = draft(state, cwd)
-            # A clipboard capture is a fresh task, never an implicit append.
-            # Keep an abandoned, unexecuted edit locally without adding a UI step.
-            if d["text"] and d["text"] != text and not d.get("run_id"):
-                (ROOT / "recovered-draft.txt").write_text(d["text"], encoding="utf-8")
-            reset_session(d)
-            d["text"] = text
-            persist(state)
+            capture_input(state, clipboard())
             return "Input loaded"
         if mode == "append-hotkey":
             # Retained for legacy installations and compatibility tests only.
@@ -592,14 +750,13 @@ def execute(mode, args):
             if active:
                 raise UserError("Wait for the active run.")
             cwd = state["current"]
-            if cwd:
-                reset_session(draft(state, cwd))
-                persist(state)
+            reset_session(draft(state, cwd))
+            persist(state)
             return merge(workspace_ui(state), message(""))
         if mode == "poll":
             if len(args) >= 4:
                 cwd, rev = args[2:4]
-                if cwd != state["current"] or (cwd and str(draft(state, cwd)["revision"]) != rev):
+                if cwd != state["current"] or str(draft(state, cwd)["revision"]) != rev:
                     return workspace_ui(state)
             inspection = args[4].strip() if len(args) >= 5 else ""
             ident = inspection or current_run(state)
@@ -612,6 +769,11 @@ def execute(mode, args):
                 return {}
             before = current_run(state)
             result = autosave(state, *args[:3])
+            cwd = state["current"]
+            d = draft(state, cwd)
+            problem = context_problem(state, cwd, d)
+            result = merge(result, response({"context_warning": {"text": problem, "hidden": not bool(problem)},
+                                               "run": {"enabled": bool(cwd) and not problem}}))
             if before and not current_run(state):
                 result = merge(result, run_ui(state, ""))
             return result
@@ -621,6 +783,32 @@ def execute(mode, args):
             new, old, rev, text = args[:4]
             inspection = args[4].strip() if len(args) > 4 else ""
             new = context_path(new)
+            if not inspection and old == state["current"] and draft(state, old).get("captured"):
+                d = draft(state, old)
+                if str(d["revision"]) != rev:
+                    return merge(workspace_ui(state), message("Input changed. Review before selecting a directory."))
+                headers = snippet_context(text)
+                project = headers.get("project")
+                if project and project.casefold() not in state.get("projects", {}):
+                    state.setdefault("projects", {})[project.casefold()] = project_entry(project, new)
+                    target = resolve_context(state, headers, new)
+                else:
+                    target = resolve_context(state, headers, new)
+                    if target != new:
+                        raise UserError("Input targets " + target + ", not the selected directory.")
+                check_text(text)
+                if target != old:
+                    dest = draft(state, target)
+                    preserve_input(dest, text)
+                    reset_session(dest)
+                    dest.update(text=text, captured=True, manual_context=target)
+                    reset_session(d)
+                else:
+                    save_draft(state, old, rev, text)
+                    d["manual_context"] = target
+                state["current"] = target
+                persist(state)
+                return merge(workspace_ui(state), message(""))
             if old.strip():
                 if old != state["current"]:
                     return merge(context_ui(state), message("Context updated."))
@@ -636,6 +824,8 @@ def execute(mode, args):
             cwd, rev, text = args[:3]
             if len(args) > (5 if mode == "start" else 3) and args[-1].strip():
                 raise UserError("Select Current input before editing or running.")
+            if mode == "start" and not cwd:
+                raise UserError("Select a working directory before running.")
             if mode == "start" and args[4] != cwd:
                 raise UserError("Apply the directory field with Use directory before running.")
             if cwd == state["current"] and cwd and str(draft(state, cwd)["revision"]) != rev and mode in {"start", "append", "clear"}:
@@ -670,6 +860,7 @@ def execute(mode, args):
                 raise UserError("Working directory changed; select it again.")
             if not text.strip():
                 raise UserError("Nothing to execute.")
+            input_context(state, cwd, text, d)
             fp = fingerprint(cwd, text)
             match = next((m for m in history() if m["fingerprint"] == fp), None)
             if match and args[3] != fp:
