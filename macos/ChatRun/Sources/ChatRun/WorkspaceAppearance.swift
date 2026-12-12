@@ -64,7 +64,7 @@ enum WorkspaceAppearance {
         button.imagePosition = .imageLeading
         button.setContentHuggingPriority(.required, for: .horizontal)
         button.setContentCompressionResistancePriority(.required, for: .horizontal)
-        #if compiler(>=6.2)
+        #if compiler(>=6.2) && !MOTION_LAB
         if #available(macOS 26.0, *) {
             button.bezelStyle = .glass
         }
@@ -75,9 +75,16 @@ enum WorkspaceAppearance {
 
     static func tint(_ button: NSButton, primary: Bool = false, destructive: Bool = false) {
         let color: NSColor? = destructive ? .systemRed : (primary ? .controlAccentColor : nil)
+        #if MOTION_LAB
+        // Keep a clear silhouette on the principal action even on hosts where
+        // glass loses its backing. Never use keyEquivalent to style a button.
+        let emphasized = primary || destructive
+        if button.isBordered != emphasized { button.isBordered = emphasized }
+        #endif
         #if MOTION_LAB && compiler(>=6.2)
         if #available(macOS 26, *) {
-            button.tintProminence = primary || destructive ? .primary : .none
+            let prominence: NSTintProminence = emphasized ? .primary : .none
+            if button.tintProminence != prominence { button.tintProminence = prominence }
         }
         #endif
         if button.bezelColor != color { button.bezelColor = color }

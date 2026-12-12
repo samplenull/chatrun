@@ -74,7 +74,7 @@ final class MotionLab: NSObject {
     private var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     private var animating: Bool { enabled && visible && !reduced }
     var follows: Bool { animating && active && features.contains(.follow) }
-    var canDecorate: Bool { animating && active && batch != .none }
+    var wantsBatch: Bool { animating && active && (batch != .none || follows) }
 
     init(input: NSTextView, output: NSTextView, status: NSView, defaults: UserDefaults = .standard) {
         self.input = input
@@ -88,7 +88,7 @@ final class MotionLab: NSObject {
         right = InkOverlay(above: output.enclosingScrollView!)
         super.init()
         stripe.backgroundColor = Self.mint.withAlphaComponent(0.08).cgColor
-        stripe.borderWidth = 0
+        left.postsFrameChangedNotifications = true
         left.layer?.addSublayer(stripe)
         focus.colors = [Self.mint.cgColor, Self.mint.withAlphaComponent(0).cgColor]
         focus.startPoint = CGPoint(x: 0, y: 0.5)
@@ -150,6 +150,10 @@ final class MotionLab: NSObject {
         }
         menu.addItem(.sectionHeader(title: "Combine"))
         for feature in Feature.allCases { add(feature.rawValue, feature.rawValue, features.contains(feature)) }
+        if !active && animating && batch != .none {
+            menu.addItem(.separator())
+            add("Preview light · no command", "preview")
+        }
         if sampleAllowed {
             menu.addItem(.separator())
             add("Load example input", "sample")
@@ -160,6 +164,10 @@ final class MotionLab: NSObject {
     @objc private func choose(_ item: NSMenuItem) {
         guard let key = item.representedObject as? String else { return }
         if key == "sample" { onSample?(); return }
+        if key == "preview" {
+            preview()
+            return
+        }
         enabled = key != "off"
         if let style = Batch(rawValue: key) { batch = style }
         if let feature = Feature(rawValue: key) {
@@ -169,6 +177,7 @@ final class MotionLab: NSObject {
         defaults.set(enabled, forKey: "effects")
         defaults.set(batch.rawValue, forKey: "batch")
         reset()
+        if Batch(rawValue: key) != nil && !active { preview() }
     }
 
     func sync(visible: Bool, running: Bool) {
@@ -176,6 +185,36 @@ final class MotionLab: NSObject {
         self.visible = visible
         active = running
         reset()
+    }
+
+    private func preview() {
+        guard animating, !active, batch != .none else { return }
+        let width = right.bounds.width
+        // A finite audition above the text. Never fabricate output or run status.
+        if features.contains(.rail) {
+            runLight(loop: false)
+        }
+        let row = CGRect(x: 0, y: right.bounds.height - 42, width: width, height: 20)
+        paint(row: row, height: 20, preview: true)
+    }
+
+    private func runLight(loop: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let width = right.bounds.width
+        rail.frame = CGRect(x: 0, y: right.bounds.height - 2, width: width, height: 2)
+        let travel = CABasicAnimation(keyPath: "transform.translation.x")
+        travel.fromValue = -width
+        travel.toValue = width
+        travel.duration = loop ? 2.4 : 1.2
+        if loop {
+            rail.opacity = 1
+            travel.repeatCount = .infinity
+        } else {
+            fade(rail, from: 1, to: 1, duration: travel.duration)
+        }
+        rail.add(travel, forKey: "travel")
     }
 
     @objc private func reset() {
@@ -201,16 +240,7 @@ final class MotionLab: NSObject {
                 }
             }
         }
-        if active && features.contains(.rail) {
-            rail.frame = CGRect(x: 0, y: right.bounds.height - 2, width: right.bounds.width, height: 2)
-            let travel = CABasicAnimation(keyPath: "transform.translation.x")
-            travel.fromValue = -right.bounds.width
-            travel.toValue = right.bounds.width
-            travel.duration = 2.4
-            travel.repeatCount = .infinity
-            rail.opacity = 1
-            rail.add(travel, forKey: "travel")
-        } else { rail.opacity = 0 }
+        if active && features.contains(.rail) { runLight(loop: true) }
     }
 
     @objc private func checkFocus() {
@@ -221,6 +251,7 @@ final class MotionLab: NSObject {
     }
 
     @objc private func updateCaret() {
+        guard enabled || !stripe.isHidden || lastFocus else { return }
         let focused = visible && enabled && input.isEditable && input.window?.isKeyWindow == true &&
             input.window?.firstResponder === input
         CATransaction.begin()
@@ -311,6 +342,10 @@ final class MotionLab: NSObject {
         guard end > 0 else { return }
         let pos = output.firstRect(forCharacterRange: NSRange(location: end - 1, length: 0), actualRange: nil)
         let row = right.convert(window.convertFromScreen(pos), from: nil)
+        paint(row: row, height: height, preview: false)
+    }
+
+    private func paint(row: CGRect, height: CGFloat, preview: Bool) {
         let y = min(max(0, row.minY - 4), right.bounds.height - height)
         let width = right.bounds.width
         CATransaction.begin()
@@ -325,15 +360,28 @@ final class MotionLab: NSObject {
             burst.frame = CGRect(x: 0, y: max(0, y - 12), width: width, height: 68)
             let frames = CAKeyframeAnimation(keyPath: "contents")
             frames.values = flight.images
-            frames.duration = 0.39
+            frames.duration = preview ? 0.85 : 0.39
             frames.calculationMode = .discrete
             burst.add(frames, forKey: "flight")
             fade(burst, from: 0.88, to: 0.88, duration: frames.duration)
         } else if batch == .reveal {
             burst.colors = [Self.mint.cgColor, NSColor.clear.cgColor]
-            fade(burst, from: 0.16, duration: 0.14)
+            fade(burst, from: 0.16, duration: preview ? 0.45 : 0.14)
         } else if batch == .phosphor {
             // Duplicate only one bounded, unwrapped ASCII row. Never tint the actual log.
+            guard let window = output.window else { return }
+            if preview {
+                glyphs.contentsScale = window.backingScaleFactor
+                glyphs.frame = CGRect(x: 18, y: row.minY, width: width - 36, height: 24)
+                glyphs.string = NSAttributedString(string: "✦  ·   ✧    ·     ✦       ·        ✧", attributes:
+                    [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: Self.mint])
+                fade(glyphs, from: 1, duration: 0.7)
+                return
+            }
+            let value = output.string as NSString
+            guard value.length > 0 else { return }
+            let end = value.length - (value.character(at: value.length - 1) == 10 ? 1 : 0)
+            guard end > 0 else { return }
             let range = value.lineRange(for: NSRange(location: end - 1, length: 0))
             let count = end - range.location
             guard count > 0, count <= 128, let font = output.font else { return }
@@ -354,9 +402,9 @@ final class MotionLab: NSObject {
             let sweep = CABasicAnimation(keyPath: "transform.translation.x")
             sweep.fromValue = -width * 0.48
             sweep.toValue = width * 0.5
-            sweep.duration = 0.18
+            sweep.duration = preview ? 0.6 : 0.18
             burst.add(sweep, forKey: "sweep")
-            fade(burst, from: 0.26, duration: 0.18)
+            fade(burst, from: 0.26, duration: sweep.duration)
         }
     }
 }

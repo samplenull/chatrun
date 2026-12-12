@@ -1061,6 +1061,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let title = NSTextField(labelWithString: "ChatRun")
         title.font = .systemFont(ofSize: 17, weight: .semibold)
         title.setContentCompressionResistancePriority(.required, for: .horizontal)
+        #if MOTION_LAB
+        title.font = .systemFont(ofSize: 15, weight: .semibold)
+        #endif
         let brand = NSStackView(views: [title])
         brand.orientation = .horizontal
         brand.alignment = .centerY
@@ -1084,6 +1087,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         effects.image = WorkspaceAppearance.symbol("sparkles")
         effects.imagePosition = .imageLeading
         effects.bezelStyle = .rounded
+        effects.isBordered = false
+        effects.contentTintColor = .secondaryLabelColor
         effects.toolTip = "Compare workspace motion"
         actions.insertArrangedSubview(effects, at: 0)
         #endif
@@ -1221,7 +1226,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         case .update(let record, let data, let truncated):
             guard running else { return }
             #if MOTION_LAB
-            let newBatch = record.status == .running && data != currentData
+            let newBatch = record.status == .running && (motion?.wantsBatch == true) && data != currentData
             #endif
             activeRecord = record
             currentData = data
@@ -1365,7 +1370,24 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             color = .secondaryLabelColor
             symbol = "circle"
         }
+        #if MOTION_LAB
+        if !running, displayedRecord != nil {
+            let value = statusLabel.stringValue as NSString
+            let ink = NSMutableAttributedString(string: statusLabel.stringValue, attributes: [
+                .foregroundColor: NSColor.secondaryLabelColor, .font: statusLabel.font!
+            ])
+            let split = value.range(of: " · ")
+            if split.location != NSNotFound {
+                ink.addAttribute(.foregroundColor, value: NSColor.labelColor,
+                                 range: NSRange(location: 0, length: split.location))
+            }
+            statusLabel.attributedStringValue = ink
+        } else {
+            statusLabel.textColor = color
+        }
+        #else
         statusLabel.textColor = color
+        #endif
         statusLabel.toolTip = statusLabel.stringValue
         if statusSurface.statusColor != color {
             statusSurface.statusColor = color
