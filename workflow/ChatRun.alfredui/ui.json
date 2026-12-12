@@ -19,6 +19,9 @@
     },
     "confirm": {
       "default": ""
+    },
+    "inspection": {
+      "default": ""
     }
   },
   "pulse": {
@@ -29,28 +32,33 @@
       "{var:view_run}",
       "{var:signature}",
       "{var:cwd}",
-      "{var:revision}"
+      "{var:revision}",
+      "{var:inspection}"
     ],
     "interval": 0.5,
     "intervalmode": "delay"
   },
   "window": {
     "title": "ChatRun",
-    "padding": 16,
+    "appearance": "automatic",
     "size": {
-      "width": 760,
-      "height": 610
+      "width": 1100,
+      "height": 650
     },
     "minsize": {
-      "width": 650,
-      "height": 490
+      "width": 850,
+      "height": 450
     },
     "frameautosave": false,
+    "padding": 0,
     "root": {
       "type": "view",
-      "layout": "inline",
-      "direction": "vertical",
-      "spacing": 12,
+      "id": "workspace",
+      "appearance": "dark",
+      "background": "#151B25",
+      "layout": "border",
+      "padding": 12,
+      "spacing": 10,
       "events": [
         {
           "triggers": "launched",
@@ -67,40 +75,33 @@
       "components": [
         {
           "type": "view",
-          "layout": "inline",
-          "direction": "vertical",
+          "id": "toolbar",
+          "layout": "border",
+          "padding": 10,
           "spacing": 6,
-          "constraints": {
-            "position": "left",
-            "stretch": "horizontal"
+          "background": "#1C2533",
+          "cornerradius": 10,
+          "border": {
+            "width": 1,
+            "colour": "#334258"
           },
           "components": [
             {
               "type": "view",
-              "layout": "inline",
-              "direction": "horizontal",
+              "layout": "flex",
+              "cols": 5,
+              "rows": 1,
               "spacing": 8,
-              "constraints": {
-                "position": "left",
-                "stretch": "horizontal"
-              },
               "components": [
                 {
                   "type": "picker",
                   "id": "recent",
                   "items": [
                     {
-                      "text": "Choose a recent directory",
+                      "text": "Choose a project…",
                       "value": ""
                     }
                   ],
-                  "constraints": {
-                    "position": "left",
-                    "size": {
-                      "width": 205,
-                      "height": 26
-                    }
-                  },
                   "font": {
                     "size": 13,
                     "weight": "medium"
@@ -117,24 +118,29 @@
                           "{value:recent.selected.value}",
                           "{var:cwd}",
                           "{var:revision}",
-                          "{value:editor.text}"
+                          "{value:editor.text}",
+                          "{var:inspection}"
                         ]
                       }
                     }
-                  ]
+                  ],
+                  "constraints": {
+                    "size": {
+                      "width": 170,
+                      "height": 27
+                    },
+                    "grid": {
+                      "col": 0,
+                      "row": 0,
+                      "colweight": 0,
+                      "rowweight": 0
+                    }
+                  }
                 },
                 {
                   "type": "textfield",
                   "id": "directory",
-                  "placeholder": "/absolute/path or ~/Projects/project",
-                  "constraints": {
-                    "position": "left",
-                    "stretch": "horizontal",
-                    "size": {
-                      "width": 340,
-                      "height": 26
-                    }
-                  },
+                  "placeholder": "~/Projects/project",
                   "font": {
                     "size": 13,
                     "weight": "regular"
@@ -152,16 +158,33 @@
                           "{value:directory.text}",
                           "{var:cwd}",
                           "{var:revision}",
-                          "{value:editor.text}"
+                          "{value:editor.text}",
+                          "{var:inspection}"
                         ]
                       }
                     }
-                  ]
+                  ],
+                  "constraints": {
+                    "size": {
+                      "width": 200,
+                      "height": 27
+                    },
+                    "grid": {
+                      "col": 1,
+                      "row": 0,
+                      "colweight": 1,
+                      "rowweight": 0
+                    }
+                  }
                 },
                 {
                   "type": "button",
                   "id": "use_directory",
                   "text": "Use folder",
+                  "font": {
+                    "size": 13,
+                    "weight": "medium"
+                  },
                   "events": [
                     {
                       "triggers": "actioned",
@@ -174,145 +197,79 @@
                           "{value:directory.text}",
                           "{var:cwd}",
                           "{var:revision}",
-                          "{value:editor.text}"
-                        ]
-                      }
-                    }
-                  ]
-                }
-              ]
-            },
-            {
-              "type": "label",
-              "id": "context",
-              "text": "Select a working directory",
-              "constraints": {
-                "stretch": "horizontal"
-              },
-              "font": {
-                "size": 12,
-                "weight": "regular"
-              },
-              "colour": "secondaryLabelColor"
-            }
-          ]
-        },
-        {
-          "type": "view",
-          "layout": "inline",
-          "direction": "vertical",
-          "spacing": 6,
-          "constraints": {
-            "position": "left",
-            "stretch": "horizontal"
-          },
-          "components": [
-            {
-              "type": "view",
-              "layout": "inline",
-              "direction": "horizontal",
-              "spacing": 8,
-              "constraints": {
-                "position": "left",
-                "stretch": "horizontal"
-              },
-              "components": [
-                {
-                  "type": "label",
-                  "id": "editor_label",
-                  "text": "Commands",
-                  "constraints": {
-                    "stretch": "horizontal"
-                  },
-                  "font": {
-                    "size": 16,
-                    "weight": "semibold"
-                  }
-                },
-                {
-                  "type": "button",
-                  "id": "append",
-                  "text": "Add clipboard",
-                  "shortcut": "⌘⇧V",
-                  "events": [
-                    {
-                      "triggers": "actioned",
-                      "action": {
-                        "type": "script",
-                        "src": "/usr/bin/python3",
-                        "args": [
-                          "runner.py",
-                          "append",
-                          "{var:cwd}",
-                          "{var:revision}",
-                          "{value:editor.text}"
+                          "{value:editor.text}",
+                          "{var:inspection}"
                         ]
                       }
                     }
                   ],
+                  "constraints": {
+                    "grid": {
+                      "col": 2,
+                      "row": 0,
+                      "colweight": 0,
+                      "rowweight": 0
+                    }
+                  }
+                },
+                {
+                  "type": "picker",
+                  "id": "theme_picker",
+                  "items": [
+                    {
+                      "text": "Midnight",
+                      "value": "midnight"
+                    },
+                    {
+                      "text": "Graphite",
+                      "value": "graphite"
+                    },
+                    {
+                      "text": "Paper",
+                      "value": "paper"
+                    }
+                  ],
+                  "selected": "midnight",
+                  "font": {
+                    "size": 13,
+                    "weight": "regular"
+                  },
+                  "events": [
+                    {
+                      "triggers": "changed",
+                      "action": {
+                        "type": "script",
+                        "src": "/usr/bin/python3",
+                        "args": [
+                          "runner.py",
+                          "theme",
+                          "{value:theme_picker.selected.value}",
+                          "{var:inspection}"
+                        ]
+                      }
+                    }
+                  ],
+                  "constraints": {
+                    "size": {
+                      "width": 105,
+                      "height": 27
+                    },
+                    "grid": {
+                      "col": 3,
+                      "row": 0,
+                      "colweight": 0,
+                      "rowweight": 0
+                    }
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "new_session",
+                  "text": "New",
                   "font": {
                     "size": 13,
                     "weight": "medium"
-                  }
-                }
-              ]
-            },
-            {
-              "type": "textarea",
-              "id": "editor",
-              "text": "",
-              "editable": true,
-              "selectable": true,
-              "disableallsubstitutions": true,
-              "bordertype": "bezel",
-              "font": {
-                "size": 15,
-                "monospaced": true
-              },
-              "behaviour": {
-                "mode": "replace",
-                "scroll": "none"
-              },
-              "constraints": {
-                "position": "left",
-                "stretch": "horizontal",
-                "size": {
-                  "width": 600,
-                  "height": 146
-                }
-              },
-              "focus": true,
-              "events": [
-                {
-                  "triggers": "changed",
-                  "action": {
-                    "type": "script",
-                    "src": "/usr/bin/python3",
-                    "args": [
-                      "runner.py",
-                      "autosave",
-                      "{var:cwd}",
-                      "{var:revision}",
-                      "{value:editor.text}"
-                    ]
-                  }
-                }
-              ]
-            },
-            {
-              "type": "view",
-              "layout": "inline",
-              "direction": "horizontal",
-              "spacing": 8,
-              "constraints": {
-                "position": "left",
-                "stretch": "horizontal"
-              },
-              "components": [
-                {
-                  "type": "button",
-                  "id": "clear",
-                  "text": "Clear",
+                  },
                   "events": [
                     {
                       "triggers": "actioned",
@@ -321,345 +278,673 @@
                         "src": "/usr/bin/python3",
                         "args": [
                           "runner.py",
-                          "clear",
-                          "{var:cwd}",
-                          "{var:revision}",
-                          "{value:editor.text}"
+                          "new-session"
                         ]
-                      },
-                      "confirm": {
-                        "message": "Clear this draft?",
-                        "confirmbuttontext": "Clear",
-                        "cancelbuttontext": "Keep draft"
                       }
                     }
                   ],
                   "bordered": false,
-                  "tooltip": "Clear",
-                  "font": {
-                    "size": 13,
-                    "weight": "medium"
+                  "contenttintcolour": "labelColor",
+                  "tooltip": "Start a new session",
+                  "constraints": {
+                    "grid": {
+                      "col": 4,
+                      "row": 0,
+                      "colweight": 0,
+                      "rowweight": 0
+                    }
+                  }
+                }
+              ],
+              "constraints": {
+                "region": "top"
+              }
+            },
+            {
+              "type": "label",
+              "id": "context",
+              "text": "Choose a working directory",
+              "font": {
+                "size": 12,
+                "weight": "regular"
+              },
+              "colour": "#9BAFC7",
+              "linebreak": "truncatemiddle",
+              "selectable": true,
+              "constraints": {
+                "region": "centre"
+              }
+            }
+          ],
+          "constraints": {
+            "region": "top"
+          }
+        },
+        {
+          "type": "view",
+          "layout": "flex",
+          "cols": 2,
+          "rows": 1,
+          "spacing": 10,
+          "components": [
+            {
+              "type": "view",
+              "id": "input_panel",
+              "layout": "border",
+              "padding": 10,
+              "spacing": 8,
+              "background": "#1C2533",
+              "cornerradius": 12,
+              "cliptobounds": true,
+              "border": {
+                "width": 1,
+                "colour": "#334258"
+              },
+              "components": [
+                {
+                  "type": "view",
+                  "layout": "flex",
+                  "cols": 2,
+                  "rows": 1,
+                  "spacing": 8,
+                  "components": [
+                    {
+                      "type": "label",
+                      "id": "editor_label",
+                      "text": "Input",
+                      "font": {
+                        "size": 16,
+                        "weight": "semibold"
+                      },
+                      "colour": "#82B6FF",
+                      "constraints": {
+                        "grid": {
+                          "col": 0,
+                          "row": 0,
+                          "colweight": 1,
+                          "rowweight": 0
+                        }
+                      }
+                    },
+                    {
+                      "type": "button",
+                      "id": "append",
+                      "text": "＋ Clipboard",
+                      "font": {
+                        "size": 13,
+                        "weight": "medium"
+                      },
+                      "events": [
+                        {
+                          "triggers": "actioned",
+                          "action": {
+                            "type": "script",
+                            "src": "/usr/bin/python3",
+                            "args": [
+                              "runner.py",
+                              "append",
+                              "{var:cwd}",
+                              "{var:revision}",
+                              "{value:editor.text}",
+                              "{var:inspection}"
+                            ]
+                          }
+                        }
+                      ],
+                      "bordered": false,
+                      "contenttintcolour": "labelColor",
+                      "shortcut": "⌘⇧V",
+                      "tooltip": "Append clipboard commands",
+                      "constraints": {
+                        "grid": {
+                          "col": 1,
+                          "row": 0,
+                          "colweight": 0,
+                          "rowweight": 0
+                        }
+                      }
+                    }
+                  ],
+                  "constraints": {
+                    "region": "top"
                   }
                 },
                 {
-                  "type": "button",
-                  "id": "run",
-                  "text": "Run  ⌘↩",
-                  "shortcut": "⌘↩",
+                  "type": "textarea",
+                  "id": "editor",
+                  "text": "",
+                  "editable": true,
+                  "selectable": true,
+                  "focus": true,
+                  "disableallsubstitutions": true,
+                  "bordertype": "none",
+                  "font": {
+                    "size": 14,
+                    "monospaced": true
+                  },
+                  "background": "#101620",
+                  "colour": "#DCE5F2",
+                  "textinsets": {
+                    "horizontal": 12,
+                    "vertical": 10
+                  },
+                  "behaviour": {
+                    "mode": "replace",
+                    "scroll": "none"
+                  },
+                  "constraints": {
+                    "size": {
+                      "width": 320,
+                      "height": 220
+                    },
+                    "region": "centre"
+                  },
                   "events": [
                     {
-                      "triggers": "actioned",
+                      "triggers": "changed",
                       "action": {
                         "type": "script",
                         "src": "/usr/bin/python3",
                         "args": [
                           "runner.py",
-                          "start",
+                          "autosave",
                           "{var:cwd}",
                           "{var:revision}",
                           "{value:editor.text}",
-                          "{var:confirm}",
-                          "{value:directory.text}"
+                          "{var:inspection}"
                         ]
                       }
                     }
-                  ],
-                  "font": {
-                    "size": 14,
-                    "weight": "semibold"
-                  },
-                  "bordershape": "capsule"
-                }
-              ]
-            },
-            {
-              "type": "label",
-              "id": "message",
-              "text": "",
-              "constraints": {
-                "stretch": "horizontal"
-              },
-              "font": {
-                "size": 12,
-                "weight": "regular"
-              },
-              "colour": "secondaryLabelColor"
-            }
-          ]
-        },
-        {
-          "type": "view",
-          "layout": "inline",
-          "direction": "vertical",
-          "spacing": 6,
-          "constraints": {
-            "position": "left",
-            "stretch": "horizontal"
-          },
-          "components": [
-            {
-              "type": "view",
-              "layout": "inline",
-              "direction": "horizontal",
-              "spacing": 8,
-              "constraints": {
-                "position": "left",
-                "stretch": "horizontal"
-              },
-              "components": [
-                {
-                  "type": "label",
-                  "id": "output_heading",
-                  "text": "Output",
-                  "constraints": {
-                    "position": "left",
-                    "stretch": "horizontal"
-                  },
-                  "font": {
-                    "size": 16,
-                    "weight": "semibold"
-                  }
+                  ]
                 },
                 {
-                  "type": "label",
-                  "id": "run_status",
-                  "text": "No runs yet",
+                  "type": "view",
+                  "layout": "flex",
+                  "cols": 3,
+                  "rows": 1,
+                  "spacing": 8,
+                  "components": [
+                    {
+                      "type": "button",
+                      "id": "clear",
+                      "text": "Clear",
+                      "font": {
+                        "size": 13,
+                        "weight": "medium"
+                      },
+                      "events": [
+                        {
+                          "triggers": "actioned",
+                          "action": {
+                            "type": "script",
+                            "src": "/usr/bin/python3",
+                            "args": [
+                              "runner.py",
+                              "clear",
+                              "{var:cwd}",
+                              "{var:revision}",
+                              "{value:editor.text}",
+                              "{var:inspection}"
+                            ]
+                          }
+                        }
+                      ],
+                      "bordered": false,
+                      "contenttintcolour": "labelColor",
+                      "constraints": {
+                        "grid": {
+                          "col": 0,
+                          "row": 0,
+                          "colweight": 0,
+                          "rowweight": 0
+                        }
+                      }
+                    },
+                    {
+                      "type": "view",
+                      "constraints": {
+                        "grid": {
+                          "col": 1,
+                          "row": 0,
+                          "colweight": 1,
+                          "rowweight": 0
+                        }
+                      }
+                    },
+                    {
+                      "type": "button",
+                      "id": "run",
+                      "text": "Run  ⌘↩",
+                      "font": {
+                        "size": 14,
+                        "weight": "semibold"
+                      },
+                      "events": [
+                        {
+                          "triggers": "actioned",
+                          "action": {
+                            "type": "script",
+                            "src": "/usr/bin/python3",
+                            "args": [
+                              "runner.py",
+                              "start",
+                              "{var:cwd}",
+                              "{var:revision}",
+                              "{value:editor.text}",
+                              "{var:confirm}",
+                              "{value:directory.text}",
+                              "{var:inspection}"
+                            ]
+                          }
+                        }
+                      ],
+                      "bordershape": "capsule",
+                      "shortcut": "⌘↩",
+                      "constraints": {
+                        "grid": {
+                          "col": 2,
+                          "row": 0,
+                          "colweight": 0,
+                          "rowweight": 0
+                        }
+                      }
+                    }
+                  ],
                   "constraints": {
-                    "stretch": "horizontal"
-                  },
-                  "font": {
-                    "size": 13,
-                    "weight": "medium"
+                    "region": "bottom"
                   }
                 }
-              ]
-            },
-            {
-              "type": "label",
-              "id": "run_context",
-              "text": "",
+              ],
               "constraints": {
-                "stretch": "horizontal"
-              },
-              "font": {
-                "size": 12,
-                "weight": "regular"
-              },
-              "colour": "secondaryLabelColor"
-            },
-            {
-              "type": "textarea",
-              "id": "output",
-              "text": "",
-              "editable": false,
-              "selectable": true,
-              "disableallsubstitutions": true,
-              "bordertype": "bezel",
-              "font": {
-                "size": 15,
-                "monospaced": true
-              },
-              "behaviour": {
-                "mode": "replace",
-                "scroll": "end"
-              },
-              "constraints": {
-                "position": "left",
-                "stretch": "horizontal",
-                "size": {
-                  "width": 600,
-                  "height": 158
+                "grid": {
+                  "col": 0,
+                  "row": 0,
+                  "colweight": 1,
+                  "rowweight": 1
                 }
               }
             },
             {
               "type": "view",
-              "layout": "inline",
-              "direction": "horizontal",
+              "id": "output_panel",
+              "layout": "border",
+              "padding": 10,
               "spacing": 8,
-              "constraints": {
-                "position": "left",
-                "stretch": "horizontal"
+              "background": "#1C2533",
+              "cornerradius": 12,
+              "cliptobounds": true,
+              "border": {
+                "width": 1,
+                "colour": "#334258"
               },
               "components": [
                 {
-                  "type": "button",
-                  "id": "older",
-                  "text": "←",
-                  "events": [
+                  "type": "view",
+                  "layout": "border",
+                  "spacing": 5,
+                  "components": [
                     {
-                      "triggers": "actioned",
-                      "action": {
-                        "type": "script",
-                        "src": "/usr/bin/python3",
-                        "args": [
-                          "runner.py",
-                          "older",
-                          "{var:view_run}"
-                        ]
+                      "type": "view",
+                      "layout": "flex",
+                      "cols": 3,
+                      "rows": 1,
+                      "spacing": 8,
+                      "components": [
+                        {
+                          "type": "label",
+                          "id": "output_heading",
+                          "text": "Output",
+                          "font": {
+                            "size": 16,
+                            "weight": "semibold"
+                          },
+                          "colour": "#82B6FF",
+                          "constraints": {
+                            "grid": {
+                              "col": 0,
+                              "row": 0,
+                              "colweight": 1,
+                              "rowweight": 0
+                            }
+                          }
+                        },
+                        {
+                          "type": "picker",
+                          "id": "run_picker",
+                          "items": [
+                            {
+                              "text": "Current input",
+                              "value": ""
+                            }
+                          ],
+                          "font": {
+                            "size": 12,
+                            "weight": "regular"
+                          },
+                          "events": [
+                            {
+                              "triggers": "changed",
+                              "action": {
+                                "type": "script",
+                                "src": "/usr/bin/python3",
+                                "args": [
+                                  "runner.py",
+                                  "inspect",
+                                  "{value:run_picker.selected.value}"
+                                ]
+                              }
+                            }
+                          ],
+                          "constraints": {
+                            "size": {
+                              "width": 190,
+                              "height": 25
+                            },
+                            "grid": {
+                              "col": 1,
+                              "row": 0,
+                              "colweight": 0,
+                              "rowweight": 0
+                            }
+                          }
+                        },
+                        {
+                          "type": "button",
+                          "id": "cancel",
+                          "text": "Stop",
+                          "font": {
+                            "size": 13,
+                            "weight": "medium"
+                          },
+                          "events": [
+                            {
+                              "triggers": "actioned",
+                              "action": {
+                                "type": "script",
+                                "src": "/usr/bin/python3",
+                                "args": [
+                                  "runner.py",
+                                  "cancel",
+                                  "{var:view_run}"
+                                ]
+                              }
+                            }
+                          ],
+                          "bordered": false,
+                          "contenttintcolour": "labelColor",
+                          "enabled": false,
+                          "shortcut": "⌘.",
+                          "constraints": {
+                            "grid": {
+                              "col": 2,
+                              "row": 0,
+                              "colweight": 0,
+                              "rowweight": 0
+                            }
+                          }
+                        }
+                      ],
+                      "constraints": {
+                        "region": "top"
+                      }
+                    },
+                    {
+                      "type": "view",
+                      "layout": "flex",
+                      "cols": 2,
+                      "rows": 1,
+                      "spacing": 8,
+                      "components": [
+                        {
+                          "type": "label",
+                          "id": "run_status",
+                          "text": "Ready",
+                          "font": {
+                            "size": 12,
+                            "weight": "medium"
+                          },
+                          "colour": "#9BAFC7",
+                          "constraints": {
+                            "grid": {
+                              "col": 0,
+                              "row": 0,
+                              "colweight": 0,
+                              "rowweight": 0
+                            }
+                          }
+                        },
+                        {
+                          "type": "label",
+                          "id": "run_context",
+                          "text": "Output will appear here",
+                          "font": {
+                            "size": 11,
+                            "weight": "regular"
+                          },
+                          "colour": "#9BAFC7",
+                          "linebreak": "truncatemiddle",
+                          "constraints": {
+                            "grid": {
+                              "col": 1,
+                              "row": 0,
+                              "colweight": 1,
+                              "rowweight": 0
+                            }
+                          }
+                        }
+                      ],
+                      "constraints": {
+                        "region": "centre"
                       }
                     }
                   ],
-                  "bordered": false,
-                  "tooltip": "Older",
-                  "font": {
-                    "size": 13,
-                    "weight": "medium"
+                  "constraints": {
+                    "region": "top"
                   }
                 },
                 {
-                  "type": "button",
-                  "id": "newer",
-                  "text": "→",
-                  "events": [
-                    {
-                      "triggers": "actioned",
-                      "action": {
-                        "type": "script",
-                        "src": "/usr/bin/python3",
-                        "args": [
-                          "runner.py",
-                          "newer",
-                          "{var:view_run}"
-                        ]
-                      }
-                    }
-                  ],
-                  "bordered": false,
-                  "tooltip": "Newer",
-                  "font": {
-                    "size": 13,
-                    "weight": "medium"
+                  "type": "webkitview",
+                  "id": "output",
+                  "text": "<!doctype html><html><body style=\"margin:0;background:#101620\"></body></html>",
+                  "constraints": {
+                    "size": {
+                      "width": 320,
+                      "height": 220
+                    },
+                    "region": "centre"
                   }
                 },
                 {
-                  "type": "button",
-                  "id": "copy_full",
-                  "text": "Raw",
-                  "events": [
+                  "type": "view",
+                  "layout": "flex",
+                  "cols": 5,
+                  "rows": 1,
+                  "spacing": 8,
+                  "components": [
                     {
-                      "triggers": "actioned",
-                      "action": {
-                        "type": "script",
-                        "src": "/usr/bin/python3",
-                        "args": [
-                          "runner.py",
-                          "copy-full",
-                          "{var:view_run}"
-                        ]
+                      "type": "button",
+                      "id": "reveal",
+                      "text": "Log",
+                      "font": {
+                        "size": 13,
+                        "weight": "medium"
+                      },
+                      "events": [
+                        {
+                          "triggers": "actioned",
+                          "action": {
+                            "type": "script",
+                            "src": "/usr/bin/python3",
+                            "args": [
+                              "runner.py",
+                              "reveal",
+                              "{var:view_run}"
+                            ]
+                          }
+                        }
+                      ],
+                      "bordered": false,
+                      "contenttintcolour": "labelColor",
+                      "enabled": false,
+                      "tooltip": "Reveal full log",
+                      "constraints": {
+                        "grid": {
+                          "col": 0,
+                          "row": 0,
+                          "colweight": 0,
+                          "rowweight": 0
+                        }
+                      }
+                    },
+                    {
+                      "type": "button",
+                      "id": "copy_full",
+                      "text": "Raw",
+                      "font": {
+                        "size": 13,
+                        "weight": "medium"
+                      },
+                      "events": [
+                        {
+                          "triggers": "actioned",
+                          "action": {
+                            "type": "script",
+                            "src": "/usr/bin/python3",
+                            "args": [
+                              "runner.py",
+                              "copy-full",
+                              "{var:view_run}"
+                            ]
+                          }
+                        }
+                      ],
+                      "bordered": false,
+                      "contenttintcolour": "labelColor",
+                      "enabled": false,
+                      "tooltip": "Copy raw output",
+                      "constraints": {
+                        "grid": {
+                          "col": 1,
+                          "row": 0,
+                          "colweight": 0,
+                          "rowweight": 0
+                        }
+                      }
+                    },
+                    {
+                      "type": "view",
+                      "constraints": {
+                        "grid": {
+                          "col": 2,
+                          "row": 0,
+                          "colweight": 1,
+                          "rowweight": 0
+                        }
+                      }
+                    },
+                    {
+                      "type": "button",
+                      "id": "copy_report",
+                      "text": "Copy",
+                      "font": {
+                        "size": 13,
+                        "weight": "medium"
+                      },
+                      "events": [
+                        {
+                          "triggers": "actioned",
+                          "action": {
+                            "type": "script",
+                            "src": "/usr/bin/python3",
+                            "args": [
+                              "runner.py",
+                              "copy-report",
+                              "{var:view_run}"
+                            ]
+                          }
+                        }
+                      ],
+                      "bordered": false,
+                      "contenttintcolour": "labelColor",
+                      "enabled": false,
+                      "tooltip": "Copy report",
+                      "constraints": {
+                        "grid": {
+                          "col": 3,
+                          "row": 0,
+                          "colweight": 0,
+                          "rowweight": 0
+                        }
+                      }
+                    },
+                    {
+                      "type": "button",
+                      "id": "copy_close",
+                      "text": "Copy & close",
+                      "font": {
+                        "size": 14,
+                        "weight": "semibold"
+                      },
+                      "events": [
+                        {
+                          "triggers": "actioned",
+                          "action": {
+                            "type": "script",
+                            "src": "/usr/bin/python3",
+                            "args": [
+                              "runner.py",
+                              "copy-close",
+                              "{var:view_run}",
+                              "{var:inspection}"
+                            ]
+                          }
+                        }
+                      ],
+                      "bordershape": "capsule",
+                      "shortcut": "⌘⇧↩",
+                      "enabled": false,
+                      "constraints": {
+                        "grid": {
+                          "col": 4,
+                          "row": 0,
+                          "colweight": 0,
+                          "rowweight": 0
+                        }
                       }
                     }
                   ],
-                  "bordered": false,
-                  "tooltip": "Copy output",
-                  "font": {
-                    "size": 13,
-                    "weight": "medium"
+                  "constraints": {
+                    "region": "bottom"
                   }
-                },
-                {
-                  "type": "button",
-                  "id": "reveal",
-                  "text": "Log",
-                  "events": [
-                    {
-                      "triggers": "actioned",
-                      "action": {
-                        "type": "script",
-                        "src": "/usr/bin/python3",
-                        "args": [
-                          "runner.py",
-                          "reveal",
-                          "{var:view_run}"
-                        ]
-                      }
-                    }
-                  ],
-                  "bordered": false,
-                  "tooltip": "Reveal log",
-                  "font": {
-                    "size": 13,
-                    "weight": "medium"
-                  }
-                },
-                {
-                  "type": "button",
-                  "id": "cancel",
-                  "text": "Cancel",
-                  "shortcut": "⌘.",
-                  "events": [
-                    {
-                      "triggers": "actioned",
-                      "action": {
-                        "type": "script",
-                        "src": "/usr/bin/python3",
-                        "args": [
-                          "runner.py",
-                          "cancel",
-                          "{var:view_run}"
-                        ]
-                      }
-                    }
-                  ],
-                  "bordered": false,
-                  "tooltip": "Cancel run",
-                  "font": {
-                    "size": 13,
-                    "weight": "medium"
-                  }
-                },
-                {
-                  "type": "button",
-                  "id": "copy_report",
-                  "text": "Copy report",
-                  "events": [
-                    {
-                      "triggers": "actioned",
-                      "action": {
-                        "type": "script",
-                        "src": "/usr/bin/python3",
-                        "args": [
-                          "runner.py",
-                          "copy-report",
-                          "{var:view_run}"
-                        ]
-                      }
-                    }
-                  ],
-                  "bordered": false,
-                  "tooltip": "Copy report",
-                  "font": {
-                    "size": 13,
-                    "weight": "medium"
-                  }
-                },
-                {
-                  "type": "button",
-                  "id": "copy_close",
-                  "text": "Copy & close",
-                  "events": [
-                    {
-                      "triggers": "actioned",
-                      "action": {
-                        "type": "script",
-                        "src": "/usr/bin/python3",
-                        "args": [
-                          "runner.py",
-                          "copy-close",
-                          "{var:view_run}"
-                        ]
-                      }
-                    }
-                  ],
-                  "font": {
-                    "size": 14,
-                    "weight": "semibold"
-                  },
-                  "shortcut": "⌘⇧↩"
                 }
-              ]
+              ],
+              "constraints": {
+                "grid": {
+                  "col": 1,
+                  "row": 0,
+                  "colweight": 1,
+                  "rowweight": 1
+                }
+              }
             }
-          ]
+          ],
+          "constraints": {
+            "region": "centre"
+          }
+        },
+        {
+          "type": "label",
+          "id": "message",
+          "text": "",
+          "font": {
+            "size": 12,
+            "weight": "regular"
+          },
+          "colour": "#9BAFC7",
+          "linebreak": "truncatetail",
+          "constraints": {
+            "region": "bottom"
+          }
         }
       ]
     }
