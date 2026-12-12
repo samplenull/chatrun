@@ -2,7 +2,7 @@
 
 A native Alfred 6 workflow for quickly running a copied shell snippet in a chosen working directory and returning its result without opening a terminal.
 
-**Status: v0.1.5 experimental.** The runner and native UI are in development; the first local Alfred import and lifecycle tests are required before relying on it for data-changing commands.
+**Status: v0.1.6 experimental.** The runner and native UI are in development; the first local Alfred import and lifecycle tests are required before relying on it for data-changing commands.
 
 ## Install from source
 
@@ -21,7 +21,7 @@ The build creates an importable package locally. No runtime Python dependencies,
 1. Assign the workflow's single global hotkey (e.g. ⌥⌘R). Copy a complete shell snippet and press it. ChatRun opens with fresh Input.
 2. If the snippet contains a registered Project header, the target is resolved automatically. If not, choose the folder explicitly. For an unknown named project, this registers its name and repository root for future snippets.
 3. Review Input and the resolved directory/branch. Press **Run** (⌘↩).
-4. Press **Copy & close** (⌘⇧↩), then paste the report into chat.
+4. Once the run finishes, focus moves to **Copy & Close**. Press Return (or ⌘⇧↩), then paste the report into chat. Copy is explicit, including failed runs; the clipboard is never overwritten merely because a worker finished.
 
 `chatrun` resumes the workspace without reading the clipboard; `chatrun-capture` loads fresh clipboard input. No shortcut executes code directly.
 
@@ -39,7 +39,7 @@ Project names are matched case-insensitively against an explicitly registered lo
 
 Header values are literal, not evaluated as shell. Only leading comments are parsed, duplicates/empty headers are rejected, and Branch/Worktree require Project. The target is checked again at Run, and the worker checks the resolved path, Git common directory and actual branch before launching. This protects against accidental context errors; it is not a sandbox or a guarantee against concurrent Git changes after the final check or scripts that change directories themselves.
 
-Projects are stored locally in workflow state; nothing is sent to an external service. A new capture does not append to previous input. Empty/invalid clipboard input does not replace existing input. An active run cannot be replaced. Unexecuted replaced input can be recovered from `recovered-draft.txt`.
+Projects are stored locally in workflow state; nothing is sent to an external service. A new capture does not append to previous input. Empty/invalid clipboard input does not replace existing input. ChatRun rejects its own reports, plain JSON, recognizable HTML/XML, standalone HTTP(S) URLs and leading Markdown fences. A shell syntax check (`zsh -f -n`) runs on capture and before execution. This is only a format/syntax check, not proof of safety or command validity. An active run cannot be replaced. Unexecuted replaced input can be recovered from `recovered-draft.txt`.
 
 ## First local smoke test
 
@@ -109,3 +109,7 @@ The native layout uses a Border root and a weighted two-column Flex center. Both
 ### v0.1.4 scope reduction
 
 Focus on a single copied snippet, a visible run, and returning the result. Accumulation is deferred. The original Open hotkey identifier is retained but now loads the clipboard before opening. Reimport may require checking the hotkey assignment. The existing two-pane UI and execution engine are unchanged apart from removing the append control. Test fresh capture with a previous input and output present, and verify that copying and closing the result returns focus to the browser.
+
+### v0.1.6 execution feedback
+
+History selection is in the Input header. Output has a separate large status line, elapsed time and result detail. Stop is red and visible only while the selected run is active; there is no dedicated Stop shortcut. The status glyph advances with the existing half-second pulse, without reloading the output on timer-only updates. Completed runs request focus on Copy & Close; Return is scoped to the Output pane so it does not intercept multiline editor input. The original ⌘⇧↩ shortcut remains available. The Return action is ignored before completion and for stale results. Native focus, Return routing and rendering need verification in Alfred. Capture rejection preserves the existing workspace and shows a notification rather than opening old input.
