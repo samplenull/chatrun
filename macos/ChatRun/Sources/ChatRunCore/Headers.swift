@@ -25,8 +25,8 @@ public struct Headers: Equatable {
             // A shebang and ordinary comments are not metadata.
             let comment = trimmed.dropFirst().trimmingCharacters(in: .whitespaces)
             guard let colon = comment.firstIndex(of: ":") else { continue }
-            let key = String(comment[..<colon])
-            guard ["Project", "Worktree", "Branch"].contains(key) else { continue }
+            let rawKey = comment[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            guard let key = ["Project", "Worktree", "Branch"].first(where: { $0.lowercased() == rawKey }) else { continue }
             let value = comment[comment.index(after: colon)...].trimmingCharacters(in: .whitespaces)
             guard !value.isEmpty else { throw Invalid.empty(key) }
             guard values[key] == nil else { throw Invalid.duplicate(key) }
