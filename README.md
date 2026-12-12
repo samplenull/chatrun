@@ -1,2 +1,82 @@
-# chat-run
-Running commands in chat quick and easy way
+# ChatRun
+
+A native Alfred 6 workflow for collecting shell command blocks from a chat, reviewing them, running them in a chosen working directory, and returning complete results without opening a terminal.
+
+**Status: v0.1.0 experimental.** The runner and native UI are in development; the first local Alfred import and lifecycle tests are required before relying on it for data-changing commands.
+
+## Install from source
+
+Requires Alfred 6 with Powerpack, macOS, Python 3.9+ (including a working `/usr/bin/python3`, usually installed with Command Line Tools), and `/bin/zsh`.
+
+```sh
+python3 -m unittest discover -s tests -v
+python3 build.py
+open dist/ChatRun.alfredworkflow
+```
+
+The build creates an importable package locally. No runtime Python dependencies, terminal emulator, browser extension or API key are required.
+
+## Use
+
+1. Invoke Alfred with `chatrun`. Type an absolute working directory (or `~/...`) and press **Use directory**. Check the resolved path and Git branch.
+2. Copy a command block in the browser. Click **Append clipboard**, or use the separate append hotkey after configuring it. Each clipboard block is appended to the selected directory's draft, separated by blank lines. Repeated identical last blocks are rejected.
+3. Repeat for additional blocks. Open ChatRun and review/edit the combined script. If the window was already open while using the background append hotkey, click **Reload** to read the stored draft. Click **Save draft** before leaving the window or using the background append hotkey if you have manually edited it.
+4. Press **Run** (⌘↩). The script is saved as an immutable per-run input, the draft is cleared after submission, and the output panel follows the current run. An identical script in the same directory warns and requires a second explicit Run.
+5. **Copy report** returns the script, cwd, status, actual exit code, and bounded output preview; **Copy output** copies the raw log; **Reveal log** opens Finder at the full log file. **Older/Newer** browse run history after the current run finishes.
+
+Two Hotkey Trigger objects in the Alfred workflow editor are intentionally unassigned. Set your preferred shortcuts (e.g. ⌥⌘R for Open and ⌥⌘A for Append); the upper trigger opens ChatRun, the lower one appends the clipboard without opening a window. The `chatrun-add` keyword is a fallback for testing the append action. Hotkey actions never run a script directly. Opening ChatRun does not automatically import the current clipboard, since it might contain the result of a previous run.
+
+## First local smoke test
+
+Choose the local ChatRun checkout as the working directory. Copy these as two separate blocks; append each with the hotkey, then open the workflow and verify the exact script before Run.
+
+```sh
+printf 'working directory: %s\n' "$PWD"
+git branch --show-current
+label="ChatRun smoke test"
+```
+
+```sh
+printf '%s\n' "$label"
+printf 'stderr sample\n' >&2
+sleep 2
+printf 'done\n'
+```
+
+Expected: resolved directory and branch are correct, variable survives between blocks, stderr and stdout are captured, final status is Succeeded / Exit 0, and the report pastes into chat. No repository changes are made.
+
+Then check the following independently:
+- Failure: `printf 'before\n'; exit 7` — failed, exit 7, output retained.
+- Fail-fast: `false | true` followed on a new line by `printf 'NOT REACHED\n'` — failure, second line not executed.
+- Cancellation: `printf 'starting\n'; sleep 30; printf 'done\n'` — Cancel, wait for final state.
+- Close/reopen: run the same sleep test, close the window without Cancel, reopen with the hotkey. Check if the job and log survive and whether multiple windows are created.
+- Environment: `pwd; printf '%s\n' "$PATH"; command -v python3; python3 --version; command -v php; command -v git` — compare to the shell in the normal terminal. Login zsh is not necessarily identical to interactive zsh.
+- Large output: `head -c 100000 /dev/zero | tr '\000' x` — a bounded preview but a full 100000-byte file (unless login startup emits additional text).
+- Context: select another directory, append a block there, then switch back; the drafts should not be mixed. A path typed but not applied must never execute.
+- Replay: execute an identical harmless script again. First Run warns, second Run confirms.
+- Clipboard: verify that append does not change clipboard or switch focus; copy report should not execute or send anything.
+
+If something fails, open Alfred's workflow debugger and report the error, a screenshot or the generated log. Do not test mutating migrations or deployment commands until the smoke tests pass.
+
+## Execution contract and intentional limitations
+
+- A finite multiline script executes in one noninteractive login zsh process, with errexit and pipefail. This is **not** a persistent terminal session; cwd changes, variables and activated virtual environments do not carry across runs. Shell fail-fast has normal zsh exceptions.
+- One active run globally, an editable combined draft per resolved working directory, explicit context selection. Last selection is remembered. No automatic extraction of all chat code, browser inspection or automatic execution.
+- UI is a native text editor and plain text output preview. No ANSI rendering, syntax highlighting, PTY or interactive stdin in v0.1. The preview is bounded to 64 KiB, control sequences are filtered for the display/report, and raw output is saved separately.
+- Draft is limited to 60 KiB (safe argument size). Save edits explicitly; stale windows reject writes rather than silently overwrite newer background additions. Copy unsaved edits before Reload. Separate block reordering is via editing the combined script.
+- Closing a window is intended not to cancel a job. Cancellation sends a request to its worker, which signals its own child process group. It cannot guarantee termination of processes that deliberately detach or outlive a failed worker. Commands spawning independent background daemons or requiring a TTY are outside the supported scope.
+- A worker disappearing without final status is marked interrupted, not succeeded. Local UI/process lifecycle still needs validation on the installed Alfred/macOS build.
+- Raw log copy may contain control sequences or large amounts of data; prefer a report or attaching the full log file for very large output. Clipboard, script and logs may contain secrets. Review before sharing.
+- State and run artifacts are local, under Alfred's workflow data directory (fallback: `~/Library/Application Support/Alfred/Workflow Data/com.samplenull.chatrun`). Each run has `script.sh`, `output.log`, `metadata.json` and worker diagnostics. Logs are not automatically pruned in v0.1; remove unwanted run data only when no job is active. No telemetry.
+
+## Development
+
+```text
+workflow/ChatRun.alfredui/ui.json    Native UI definition
+workflow/ChatRun.alfredui/runner.py  UI adapter, state and runner
+build.py                            Generates info.plist and workflow ZIP
+tests/test_runner.py                Runner tests with isolated temporary storage
+docs/alfred-ui-research.md          Research and reference implementations
+```
+
+See [Alfred UI research](docs/alfred-ui-research.md) for source references and the implementation rationale.
