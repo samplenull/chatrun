@@ -69,6 +69,11 @@ private final class WorkspaceWindow: NSWindow {
 
 private final class Pane: NSViewController {
     private let scroll = NSTextView.scrollableTextView()
+    #if MOTION_LAB
+    weak var motion: MotionLab?
+    var publishing = false
+    var streaming = false
+    #endif
     let headerActions = NSStackView()
     let headingGroup = NSStackView()
     let leadingGroup = NSStackView()
@@ -88,6 +93,9 @@ private final class Pane: NSViewController {
 
     override func loadView() {
         let root = WorkspaceSurface(role: .pane)
+        #if MOTION_LAB
+        root.trailingPane = !editable
+        #endif
         let title = NSTextField(labelWithString: heading)
         title.font = .systemFont(ofSize: 13, weight: .semibold)
         title.setContentHuggingPriority(.required, for: .horizontal)
@@ -135,6 +143,9 @@ private final class Pane: NSViewController {
         editor.drawsBackground = true
         editor.backgroundColor = NSColor(name: nil) { appearance in
             let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            #if MOTION_LAB
+            if dark { return NSColor(srgbRed: 0.063, green: 0.094, blue: 0.129, alpha: 1) }
+            #endif
             return dark ? NSColor(srgbRed: 0.105, green: 0.115, blue: 0.13, alpha: 1) : .textBackgroundColor
         }
         editor.isRichText = false
@@ -191,8 +202,13 @@ private final class Pane: NSViewController {
         guard let storage = editor.textStorage else { return }
         let clip = scroll.contentView
         let origin = clip.bounds.origin
-        let following = editor.bounds.maxY - clip.bounds.maxY < 28
         let selection = editor.selectedRange()
+        #if MOTION_LAB
+        let following = editor.bounds.maxY - clip.bounds.maxY < (streaming ? 2 : 28)
+            && (!streaming || selection.length == 0)
+        #else
+        let following = editor.bounds.maxY - clip.bounds.maxY < 28
+        #endif
         let oldLength = storage.length
         if oldLength <= value.length,
            storage.string == (value.string as NSString).substring(to: oldLength),
@@ -207,6 +223,11 @@ private final class Pane: NSViewController {
                                        length: min(selection.length, max(0, storage.length - min(selection.location, storage.length)))))
         if following { editor.scrollRangeToVisible(NSRange(location: storage.length, length: 0)) }
         else { clip.scroll(to: origin); scroll.reflectScrolledClipView(clip) }
+        #if MOTION_LAB
+        if publishing && following && value.length != 0 {
+            motion?.landed(delta: clip.bounds.origin.y - origin.y)
+        }
+        #endif
     }
 }
 
@@ -289,12 +310,21 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var captured = false
     private var clipboardError: String?
     private var keyMonitor: Any?
+    #if MOTION_LAB
+    private var motion: MotionLab?
+    private var isDev: Bool { true }
+    private var appTitle: String { "ChatRun Motion" }
+    #else
     private var isDev: Bool { Bundle.main.bundleIdentifier == "com.samplenull.chatrun.dev" }
     private var appTitle: String { isDev ? "ChatRun Dev" : "ChatRun" }
+    #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         appearance = Appearance(rawValue: UserDefaults.standard.integer(forKey: "appearance")) ?? .system
+        #if MOTION_LAB
+        if UserDefaults.standard.object(forKey: "appearance") == nil { appearance = .dark }
+        #endif
         NSApp.appearance = appearance.value
         let savedSize = UserDefaults.standard.integer(forKey: "editorFontSize")
         if fontSizes.contains(savedSize) { fontSize = savedSize }
@@ -344,6 +374,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             }
             return event
         }
+        #if MOTION_LAB
+        loadSample()
+        #endif
         rebuildMenu()
         if result != noErr {
             reportHotKeyFailure(preferred, status: result)
@@ -359,6 +392,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         menu.addItem(item("Capture Clipboard", #selector(capture(_:))))
         menu.addItem(item("Show Workspace", #selector(resume(_:))))
+        #if MOTION_LAB
+        menu.addItem(.separator())
+        #endif
         menu.addItem(item("Import Alfred Projects…", #selector(importProjects(_:))))
         if !projects.isEmpty {
             let manage = NSMenuItem(title: "Registered Projects", action: nil, keyEquivalent: "")
@@ -372,6 +408,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             manage.submenu = aliases
             menu.addItem(manage)
         }
+        #if MOTION_LAB
+        menu.addItem(.separator())
+        #endif
         let shortcuts = NSMenuItem(title: "Global Shortcut", action: nil, keyEquivalent: "")
         let choices = NSMenu()
         for choice in Shortcut.allCases {
@@ -556,6 +595,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if window.frame.width < window.minSize.width || window.frame.height < window.minSize.height {
             window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: max(window.frame.width, window.minSize.width), height: max(window.frame.height, window.minSize.height))), display: false)
         }
+        #if MOTION_LAB
+        let lab = MotionLab(input: input.editor, output: output.editor, status: statusSurface)
+        motion = lab
+        output.motion = lab
+        lab.observe(window)
+        lab.onSample = { [weak self] in self?.loadSample() }
+        lastRunLabel.textColor = .secondaryLabelColor
+        #endif
         input.editor.delegate = self
         applyFontSize()
         rebuildHistory()
@@ -588,7 +635,28 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     @objc private func capture(_ sender: Any?) {
         if creating || running || rawCopyInProgress || modalDepth > 0 || workspace?.attachedSheet != nil { showWorkspace(); return }
-        let snapshot = NSPasteboard.general.string(forType: .string)
+        populate(NSPasteboard.general.string(forType: .string))
+    }
+
+    #if MOTION_LAB
+    private func loadSample() {
+        guard !running, !creating, inspection == nil, !rawCopyInProgress, input.editor.string.isEmpty else { return }
+        populate(MotionLab.sample)
+    }
+
+    @objc private func showMotion(_ sender: NSButton) {
+        guard let menu = motion?.menu(sampleAllowed: !running && !creating && inspection == nil &&
+            !rawCopyInProgress && input.editor.string.isEmpty) else { return }
+        modalDepth += 1
+        defer { modalDepth -= 1 }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -5), in: sender)
+        hideAfterFocusLoss()
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) { updateElapsedTimer() }
+    #endif
+
+    private func populate(_ snapshot: String?) {
         showWorkspace()
         clipboardError = snapshot == nil ? "Clipboard has no readable text." : nil
         input.editor.string = snapshot ?? ""
@@ -1000,12 +1068,25 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if isDev {
             let tag = NSTextField(labelWithString: "DEV")
             tag.font = .monospacedSystemFont(ofSize: 10, weight: .semibold)
+            #if MOTION_LAB
+            tag.stringValue = "MOTION"
+            tag.textColor = .systemOrange
+            #else
             tag.textColor = .secondaryLabelColor
+            #endif
             brand.addArrangedSubview(tag)
         }
         let space = NSView()
         space.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let actions = NSStackView(views: [captureButton, moreButton, runButton, copyButton, stopButton])
+        #if MOTION_LAB
+        let effects = NSButton(title: "Effects", target: self, action: #selector(showMotion(_:)))
+        effects.image = WorkspaceAppearance.symbol("sparkles")
+        effects.imagePosition = .imageLeading
+        effects.bezelStyle = .rounded
+        effects.toolTip = "Compare workspace motion"
+        actions.insertArrangedSubview(effects, at: 0)
+        #endif
         actions.orientation = .horizontal
         actions.alignment = .centerY
         actions.spacing = 10
@@ -1139,6 +1220,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             if workspace?.isVisible == true { presentError(ContextError(reason)) }
         case .update(let record, let data, let truncated):
             guard running else { return }
+            #if MOTION_LAB
+            let newBatch = record.status == .running && data != currentData
+            #endif
             activeRecord = record
             currentData = data
             currentTruncated = truncated
@@ -1159,9 +1243,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 refreshContext()
                 resetOutputMode()
             }
+            #if MOTION_LAB
+            output.streaming = true
+            output.publishing = newBatch
+            #endif
             if workspace?.isVisible == true { renderCurrentOutput() }
+            #if MOTION_LAB
+            output.streaming = false
+            output.publishing = false
+            #endif
             updateActions()
             updateElapsedTimer()
+            #if MOTION_LAB
+            if !running { motion?.finish(record.status) }
+            #endif
             if !running, workspace?.isVisible == true { focusCopyAction() }
         }
     }
@@ -1287,7 +1382,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func updateElapsedTimer() {
+        #if MOTION_LAB
+        let showing = workspace?.isVisible == true && workspace?.occlusionState.contains(.visible) == true
+        motion?.sync(visible: showing, running: running)
+        let visible = running && showing
+        #else
         let visible = running && workspace?.isVisible == true
+        #endif
         spinner.isHidden = !visible
         statusGlyph.isHidden = running
         if visible {

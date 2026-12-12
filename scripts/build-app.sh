@@ -8,8 +8,9 @@ case "$#" in
   0) ;;
   1) case "$1" in
     --dev) MODE=dev ;;
+    --motion) MODE=motion ;;
     --stable) MODE=stable ;;
-    -h|--help) echo "Usage: bash scripts/build-app.sh [--dev|--stable]"; exit 0 ;;
+    -h|--help) echo "Usage: bash scripts/build-app.sh [--dev|--stable|--motion]"; exit 0 ;;
     *) echo "Unknown build mode" >&2; exit 2 ;;
   esac ;;
   *) echo "Expected at most one build mode" >&2; exit 2 ;;
@@ -20,6 +21,16 @@ NAME=ChatRunDev
 DISPLAY='ChatRun Dev'
 ID=com.samplenull.chatrun.dev
 CONFIG=debug
+BUILD_FLAGS=()
+ICON_MODE="$MODE"
+if [[ "$MODE" == motion ]]; then
+  NAME=ChatRunMotion
+  DISPLAY='ChatRun Motion'
+  ID=com.samplenull.chatrun.motion
+  ICON_MODE=dev
+  CONFIG=release
+  BUILD_FLAGS=(-Xswiftc -DMOTION_LAB)
+fi
 if [[ "$MODE" == stable ]]; then
   NAME=ChatRun
   DISPLAY=ChatRun
@@ -60,7 +71,7 @@ else
   echo "Signing: ad-hoc"
 fi
 
-swift build --package-path "$PACKAGE" --configuration "$CONFIG" --product ChatRun
+swift build --package-path "$PACKAGE" --configuration "$CONFIG" --product ChatRun ${BUILD_FLAGS[@]+"${BUILD_FLAGS[@]}"}
 BIN="$(swift build --package-path "$PACKAGE" --configuration "$CONFIG" --show-bin-path)"
 mkdir -p "$ROOT/build"
 WORK="$(mktemp -d "$ROOT/build/.chatrun-build.XXXXXXXX")"
@@ -105,7 +116,7 @@ PLIST
 /usr/bin/plutil -lint "$APP/Contents/Info.plist"
 ICONSET="$WORK/AppIcon.iconset"
 mkdir "$ICONSET"
-swift "$PACKAGE/Branding/render-icon.swift" "$ICONSET" "$MODE"
+swift "$PACKAGE/Branding/render-icon.swift" "$ICONSET" "$ICON_MODE"
 /usr/bin/iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 # Do not expose the configured certificate name in codesign diagnostics.
 if ! /usr/bin/codesign "${SIGN[@]}" "$APP" >"$WORK/sign.log" 2>&1; then
