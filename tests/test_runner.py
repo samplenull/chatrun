@@ -121,16 +121,42 @@ class RunnerTests(unittest.TestCase):
         runner.execute("switch", [str(self.cwd), str(other), "0", ""])
         self.assertEqual(runner.execute("load", [])["update"]["ids"]["editor"]["text"], "echo first\n\necho second")
 
-    def test_poll_refreshes_clean_draft_but_preserves_dirty_editor(self):
+    def test_poll_refreshes_draft_without_manual_reload(self):
         rev = self.revision()
         with patch.object(runner, "clipboard", return_value="echo captured"):
             runner.execute("append-hotkey", [])
-        dirty = runner.execute("poll", ["", "", str(self.cwd), rev, "1"])
-        self.assertNotIn("editor", dirty["update"]["ids"])
-        self.assertIn("unsaved", dirty["update"]["ids"]["message"]["text"])
-        clean = runner.execute("poll", ["", "", str(self.cwd), rev, "0"])
-        self.assertEqual(clean["update"]["ids"]["editor"]["text"], "echo captured")
-        self.assertEqual(clean["variables"]["revision"], self.revision())
+        fresh = runner.execute("poll", ["", "", str(self.cwd), rev])
+        self.assertEqual(fresh["update"]["ids"]["editor"]["text"], "echo captured")
+        self.assertEqual(fresh["variables"]["revision"], self.revision())
+        self.assertEqual(runner.execute("poll", ["", "", str(self.cwd), self.revision()]), {})
+
+    def test_autosave_survives_reopen(self):
+        rev = self.revision()
+        saved = runner.execute("autosave", [str(self.cwd), rev, "echo edited"])
+        self.assertEqual(saved["variables"]["revision"], self.revision())
+        self.assertEqual(runner.execute("load", [])["update"]["ids"]["editor"]["text"], "echo edited")
+
+    def test_edit_racing_clipboard_preserves_both(self):
+        runner.execute("autosave", [str(self.cwd), self.revision(), "echo first"])
+        rev = self.revision()
+        with patch.object(runner, "clipboard", return_value="echo captured"):
+            runner.execute("append-hotkey", [])
+        with patch.object(runner, "clipboard", return_value="echo next"):
+            runner.execute("append-hotkey", [])
+        merged = runner.execute("autosave", [str(self.cwd), rev, "echo edited"])
+        self.assertEqual(merged["update"]["ids"]["editor"]["text"],
+                         "echo edited\n\necho captured\n\necho next")
+        self.assertEqual(runner.execute("load", [])["update"]["ids"]["editor"]["text"],
+                         "echo edited\n\necho captured\n\necho next")
+
+    def test_run_never_executes_unseen_append(self):
+        runner.execute("autosave", [str(self.cwd), self.revision(), "echo first"])
+        rev = self.revision()
+        with patch.object(runner, "clipboard", return_value="echo new"):
+            runner.execute("append-hotkey", [])
+        result = runner.execute("start", [str(self.cwd), rev, "echo first", "", str(self.cwd)])
+        self.assertEqual(result["update"]["ids"]["editor"]["text"], "echo first\n\necho new")
+        self.assertFalse(runner.history())
 
     def test_capture_open_does_not_submit(self):
         with patch.object(runner, "clipboard", return_value="echo not executed"):
