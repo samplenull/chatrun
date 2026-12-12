@@ -59,8 +59,13 @@ enum WorkspaceAppearance {
             button.bezelStyle = .glass
         }
         #endif
-        button.bezelColor = destructive ? .systemRed : (primary ? .controlAccentColor : nil)
+        tint(button, primary: primary, destructive: destructive)
         button.contentTintColor = nil
+    }
+
+    static func tint(_ button: NSButton, primary: Bool = false, destructive: Bool = false) {
+        let color: NSColor? = destructive ? .systemRed : (primary ? .controlAccentColor : nil)
+        if button.bezelColor != color { button.bezelColor = color }
     }
 
     static func subtle(_ button: NSButton, symbol name: String, help: String) {
