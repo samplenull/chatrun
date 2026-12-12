@@ -3,14 +3,14 @@
 The Alfred v0.1.8 prototype is unchanged. The native SwiftPM package is
 under `macos/ChatRun`; see [handoff](NATIVE_MACOS_HANDOFF.md).
 
-## First milestone — Dev UI foundation
+## Dev milestone — UI and Git context
 
-This build captures and edits clipboard text, parses leading context
-headers, displays a read-only Output pane, and resumes the current
-workspace without reading the clipboard. It deliberately cannot execute
-commands: registration, resolution, preflight, process lifecycle and
-history are the next milestone. Parsed metadata is marked unresolved.
-The Output pane explicitly states that the runner is not connected.
+This build captures and edits clipboard text, resolves registered project
+headers against Git worktrees, displays a read-only Output pane, and resumes
+the current workspace without reading the clipboard. It deliberately cannot
+execute clipboard commands yet: shell preflight, process lifecycle and
+history are the next milestone. The Output pane explicitly states that
+execution is not connected.
 
 Default Dev hotkey: Control–Option–Command–R. Stable uses
 Option–Command–R. The menu bar provides three selectable shortcuts;
@@ -22,10 +22,32 @@ Capture starts fresh; Show Workspace preserves the current in-memory input.
 The split view uses AppKit autosave. The app is an accessory and uses
 native system material, native monospaced text views and SwiftUI headings.
 
-Not implemented yet: arbitrary shortcut recording, syntax highlighting,
-format warnings, resolved context, persistence of drafts, runner,
-cancellation, copy/report, history, or run-dependent termination veto.
-There is no Run button until the execution safeguards exist.
+Appearance is selectable from the menu bar: System, Light or Dark.
+Dark uses a graphite editor background. Leading comments are highlighted
+without modifying the script. Full shell highlighting and ANSI rendering
+are deferred. Format warnings are advisory; no script runs in this build.
+
+### Context
+
+- Register an exact project alias once by choosing the root of its main or
+  linked checkout. The primary checkout and Git common directory are stored.
+- Headerless captures require a fresh Choose Folder action. Named contexts
+  select an exact branch/worktree; mismatches cannot be bypassed with an
+  unrelated folder selection. Git discovery runs off the UI thread.
+- For a missing worktree with an explicit Branch header, choose Create
+  Worktree, select the path and confirm. Existing local branches and fetched
+  remote-tracking branches are supported. No automatic fetch, checkout of
+  another worktree, or clipboard script execution occurs. Git may run its
+  normal repository hooks as part of worktree creation. To create a brand-new
+  branch, use Git explicitly for now; base-branch selection is not implemented.
+- Dev and Stable keep distinct project registries in Application Support.
+  The Alfred registry has not been imported or changed.
+
+Not implemented yet: arbitrary shortcut recording, full syntax highlighting,
+ANSI rendering, shell preflight, persistence of drafts, runner, cancellation,
+copy/report, history, or run-dependent termination veto. The app does refuse
+termination while a context mutation is active. There is no Run button until
+execution safeguards exist.
 
 ## Build and install
 
@@ -63,6 +85,12 @@ codesign -d -r- "$HOME/Applications/ChatRunDev.app"
   editable, Output stays empty, and no command can run.
 - Check malformed and duplicate headers, empty clipboard and multiline
   paste. Check smart quote and dash substitutions are disabled.
+- Register a real project from a linked worktree, resolve its primary and
+  feature checkouts, check mismatched headers, and create a disposable
+  worktree for an existing branch. Verify a new capture without Project
+  does not inherit the previous folder.
+- Change Appearance to Dark, Light and System; confirm the selected mode
+  persists on relaunch. Check long lines and left-edge padding.
 - Resize both panes, drag the divider, close with Escape, and use Show
   Workspace to resume. A fresh capture replaces the old input.
 - Try the hotkey on both displays; verify previous-app focus restoration.
