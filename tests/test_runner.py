@@ -250,12 +250,16 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(runner.execute("load", [])["update"]["ids"]["editor"]["text"], "echo replacement")
         self.assertEqual((runner.ROOT / "recovered-draft.txt").read_text(), "printf 'new command'")
 
-    def test_empty_capture_preserves_input(self):
+    def test_empty_capture_shows_empty_input_and_recovers_old_edit(self):
         runner.execute("autosave", [str(self.cwd), self.revision(), "echo existing"])
         with patch.object(runner, "clipboard", return_value="   "):
-            with self.assertRaises(runner.UserError):
-                runner.execute("capture-open", [])
-        self.assertEqual(runner.execute("load", [])["update"]["ids"]["editor"]["text"], "echo existing")
+            runner.execute("capture-open", [])
+        opened = runner.execute("load", [])
+        ids = opened["update"]["ids"]
+        self.assertEqual(ids["editor"]["text"], "")
+        self.assertFalse(ids["run"]["enabled"])
+        self.assertIn("Clipboard is empty", ids["context_warning"]["text"])
+        self.assertEqual((runner.ROOT / "recovered-draft.txt").read_text(), "echo existing")
 
     def git(self, directory, *args):
         return subprocess.run(["/usr/bin/git", "-C", str(directory), *args],
@@ -342,16 +346,38 @@ class RunnerTests(unittest.TestCase):
             self.choose(opened, other)
         self.assertEqual(runner.execute("load", [])["variables"]["cwd"], str(self.cwd))
 
-    def test_clipboard_rejects_report_and_non_script_formats(self):
-        runner.execute("autosave", [str(self.cwd), self.revision(), "echo keep"])
+    def test_clipboard_formats_are_advisory_and_syntax_is_required(self):
         report = "[cwd] /tmp\n[git] main\n[status] succeeded\n[exit code] 0\n\n[script]\npwd\n\n[output]\n/tmp"
-        for bad in (report, '{"ok": true}', '[1, 2]', '<html>hello</html>',
-                    '```sh\npwd\n```', "https://example.com", "if true; then\n"):
-            with self.subTest(bad=bad), patch.object(runner, "clipboard", return_value=bad):
-                with self.assertRaises(runner.UserError):
-                    runner.execute("capture-open", [])
-        self.assertEqual(runner.execute("load", [])["update"]["ids"]["editor"]["text"], "echo keep")
-        self.assertFalse(runner.history())
+        for text, warning in ((report, "ChatRun report"), ('{"ok": true}', "JSON"),
+                              ('[1, 2]', "JSON"), ('<html>hello</html>', "HTML"),
+                              ('```sh\npwd\n```', "Markdown"), ("https://example.invalid", "URL")):
+            with self.subTest(text=text):
+                self.assertIn(warning, runner.format_warning(text))
+                opened = self.capture(text)
+                ids = opened["update"]["ids"]
+                self.assertEqual(ids["editor"]["text"], text)
+                self.assertIn(warning, ids["context_warning"]["text"])
+                self.assertFalse(ids["run"]["enabled"])
+        opened = self.capture("https://example.invalid")
+        selected = self.choose(opened, self.cwd)
+        self.assertTrue(selected["update"]["ids"]["run"]["enabled"])
+        self.assertIn("Run anyway", selected["update"]["ids"]["run"]["text"])
+        ident = self.start("https://example.invalid")["variables"]["view_run"]
+        self.assertNotEqual(self.wait(ident)["exit_code"], 0)
+        broken = self.choose(self.capture("if true; then\n"), self.cwd)
+        self.assertIn("Shell syntax", broken["update"]["ids"]["context_warning"]["text"])
+        self.assertFalse(broken["update"]["ids"]["run"]["enabled"])
+        with self.assertRaises(runner.UserError):
+            self.start("if true; then\n")
+
+    def test_failed_clipboard_read_never_exposes_old_executable_input(self):
+        runner.execute("autosave", [str(self.cwd), self.revision(), "echo existing"])
+        with patch.object(runner, "clipboard", side_effect=OSError("Cannot read clipboard")):
+            runner.execute("capture-open", [])
+        ids = runner.execute("load", [])["update"]["ids"]
+        self.assertEqual(ids["editor"]["text"], "")
+        self.assertFalse(ids["run"]["enabled"])
+        self.assertIn("Cannot read clipboard", ids["context_warning"]["text"])
 
     def test_shell_preflight_does_not_execute_and_allows_heredoc(self):
         sentinel = self.root / "must-not-exist"
@@ -373,6 +399,7 @@ class RunnerTests(unittest.TestCase):
             first = runner.run_ui(state, ident)
             old = json.loads(first["variables"]["signature"])
             self.assertFalse(first["update"]["ids"]["cancel"]["hidden"])
+            self.assertFalse(first["update"]["ids"]["stop_group"]["hidden"])
             self.assertFalse(first["update"]["ids"]["copy_close"]["enabled"])
             self.assertIn("Elapsed", first["update"]["ids"]["run_detail"]["text"])
             old[-1] = -1
@@ -386,6 +413,7 @@ class RunnerTests(unittest.TestCase):
             completed = runner.run_ui(state, ident, first["variables"]["signature"])
         ids = completed["update"]["ids"]
         self.assertTrue(ids["cancel"]["hidden"])
+        self.assertTrue(ids["stop_group"]["hidden"])
         self.assertTrue(ids["copy_close"]["focus"])
         self.assertIn("Succeeded", ids["run_status"]["text"])
         self.assertIn("Exit 0", ids["run_detail"]["text"])
