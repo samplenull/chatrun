@@ -153,6 +153,37 @@ final class ShellRunnerTests: XCTestCase {
         XCTAssertFalse(OutputText.plain(try store.rawOutput(final.id)).contains("not reached"))
     }
 
+    func testGracefulStopWithExitedGroupLeader() throws {
+        let ready = expectation(description: "Shell ready")
+        let done = expectation(description: "Shell stopped")
+        let observations = Observations()
+        let lock = NSLock()
+        var sawReady = false
+        let runner = ShellRunner(store: store) { event in
+            observations.append(event)
+            switch event {
+            case .update(let record, let data, _):
+                if !record.status.active { done.fulfill() }
+                else if OutputText.plain(data).contains("ready\n") {
+                    lock.lock()
+                    if !sawReady { sawReady = true; ready.fulfill() }
+                    lock.unlock()
+                }
+            case .rejected: done.fulfill()
+            }
+        }
+        runner.start(script: """
+        exec /bin/sh -c 'trap "exit 143" TERM; printf "ready\\n"; /bin/sleep 30; printf "not reached\\n"'
+        """, expected: target, projects: [:], chosen: target.path)
+        wait(for: [ready], timeout: 8)
+        runner.stop()
+        wait(for: [done], timeout: 8)
+        let final = try XCTUnwrap(observations.updates.last?.0)
+        XCTAssertEqual(final.status, .cancelled, final.error ?? "")
+        XCTAssertEqual(final.exitCode, 143)
+        XCTAssertFalse(OutputText.plain(try store.rawOutput(final.id)).contains("not reached"))
+    }
+
     func testRejectedContextCannotCreateHistoryOrExecute() throws {
         let sentinel = root.appendingPathComponent("sentinel")
         let other = root.appendingPathComponent("other")
