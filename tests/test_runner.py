@@ -1,5 +1,6 @@
 import importlib.util
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 import time
@@ -163,7 +164,8 @@ class RunnerTests(unittest.TestCase):
             runner.execute("capture-open", [])
         with runner.locked() as state:
             self.assertFalse(runner.active_run(state))
-            self.assertEqual(runner.draft(state, str(self.cwd))["text"], "echo not executed")
+            self.assertEqual(state["current"], "")
+            self.assertEqual(runner.draft(state, "")["text"], "echo not executed")
         self.assertEqual(runner.history(), [])
 
     def test_session_keeps_executed_input_and_archives_on_copy_close(self):
@@ -238,6 +240,91 @@ class RunnerTests(unittest.TestCase):
             with self.assertRaises(runner.UserError):
                 runner.execute("capture-open", [])
         self.assertEqual(runner.execute("load", [])["update"]["ids"]["editor"]["text"], "echo existing")
+
+    def git(self, directory, *args):
+        return subprocess.run(["/usr/bin/git", "-C", str(directory), *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def make_repo(self, directory):
+        directory.mkdir(exist_ok=True)
+        self.git(directory, "init", "-b", "main")
+        self.git(directory, "-c", "user.name=ChatRun Test", "-c", "user.email=test@example.invalid",
+                 "commit", "--allow-empty", "-m", "Initial commit")
+
+    def capture(self, text):
+        with patch.object(runner, "clipboard", return_value=text):
+            runner.execute("capture-open", [])
+        return runner.execute("load", [])
+
+    def choose(self, loaded, directory):
+        return runner.execute("switch", [str(directory), loaded["variables"]["cwd"],
+                              loaded["variables"]["revision"], loaded["update"]["ids"]["editor"]["text"]])
+
+    def test_metadata_literal_header_only(self):
+        self.assertEqual(runner.snippet_context("# Project: My Project\n# Worktree: tree with spaces\n# Branch: main\nprintf 'x'\n# Project: ignored"),
+                         {"project": "My Project", "worktree": "tree with spaces", "branch": "main"})
+        with self.assertRaises(runner.UserError):
+            runner.snippet_context("# Project: A\n# Project: B\npwd")
+        with self.assertRaises(runner.UserError):
+            runner.snippet_context("# Branch: main\npwd")
+
+    def test_headerless_capture_requires_explicit_choice(self):
+        opened = self.capture("pwd")
+        self.assertEqual(opened["variables"]["cwd"], "")
+        self.assertFalse(opened["update"]["ids"]["run"]["enabled"])
+        with self.assertRaises(runner.UserError):
+            runner.execute("start", ["", opened["variables"]["revision"], "pwd", "", ""])
+        selected = self.choose(opened, self.cwd)
+        self.assertTrue(selected["update"]["ids"]["run"]["enabled"])
+        ident = self.start("pwd")["variables"]["view_run"]
+        self.assertEqual(self.wait(ident)["exit_code"], 0)
+        self.assertEqual((runner.run_dir(ident) / "output.log").read_text().strip(), str(self.cwd))
+
+    def test_project_registration_and_switch_between_projects(self):
+        self.make_repo(self.cwd)
+        second = self.root / "different"
+        self.make_repo(second)
+        first = self.choose(self.capture("# Project: First\npwd"), self.cwd)
+        self.assertEqual(first["variables"]["cwd"], str(self.cwd))
+        unknown = self.capture("# Project: Second\npwd")
+        self.assertEqual(unknown["variables"]["cwd"], "")
+        self.assertFalse(unknown["update"]["ids"]["run"]["enabled"])
+        self.choose(unknown, second)
+        resolved = self.capture("# Project: FIRST\n# Branch: main\npwd")
+        self.assertEqual(resolved["variables"]["cwd"], str(self.cwd))
+        self.assertTrue(resolved["update"]["ids"]["run"]["enabled"])
+        ident = runner.execute("start", [str(self.cwd), resolved["variables"]["revision"],
+                    "# Project: FIRST\n# Branch: main\npwd", "", str(self.cwd)])["variables"]["view_run"]
+        self.assertEqual(self.wait(ident)["exit_code"], 0)
+        self.assertEqual((runner.run_dir(ident) / "output.log").read_text().strip(), str(self.cwd))
+
+    def test_branch_and_worktree_resolution_and_revalidation(self):
+        self.make_repo(self.cwd)
+        wt = self.root / "feature tree"
+        self.git(self.cwd, "worktree", "add", "-b", "feature", str(wt))
+        self.choose(self.capture("# Project: Demo\npwd"), self.cwd)
+        text = "# Project: Demo\n# Worktree: feature tree\n# Branch: feature\npwd"
+        resolved = self.capture(text)
+        self.assertEqual(resolved["variables"]["cwd"], str(wt))
+        by_branch = self.capture("# Project: Demo\n# Branch: feature\npwd")
+        self.assertEqual(by_branch["variables"]["cwd"], str(wt))
+        mismatch = self.capture("# Project: Demo\n# Worktree: feature tree\n# Branch: main\npwd")
+        self.assertFalse(mismatch["update"]["ids"]["run"]["enabled"])
+        self.assertEqual(mismatch["variables"]["cwd"], "")
+        resolved = self.capture(text)
+        self.git(wt, "switch", "-c", "changed")
+        with self.assertRaises(runner.UserError):
+            runner.execute("start", [str(wt), resolved["variables"]["revision"], text, "", str(wt)])
+        self.assertFalse(runner.history())
+
+    def test_wrong_directory_cannot_override_registered_project(self):
+        self.choose(self.capture("# Project: Demo\npwd"), self.cwd)
+        other = self.root / "other"
+        other.mkdir()
+        opened = self.capture("# Project: Demo\npwd")
+        with self.assertRaises(runner.UserError):
+            self.choose(opened, other)
+        self.assertEqual(runner.execute("load", [])["variables"]["cwd"], str(self.cwd))
 
     def test_edited_path_must_be_applied(self):
         with self.assertRaises(runner.UserError):
