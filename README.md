@@ -2,7 +2,7 @@
 
 A native Alfred 6 workflow for quickly running a copied shell snippet in a chosen working directory and returning its result without opening a terminal.
 
-**Status: v0.1.6 experimental.** The runner and native UI are in development; the first local Alfred import and lifecycle tests are required before relying on it for data-changing commands.
+**Status: v0.1.7 experimental.** The runner and native UI are in development; the first local Alfred import and lifecycle tests are required before relying on it for data-changing commands.
 
 ## Install from source
 
@@ -66,7 +66,7 @@ Then check the following independently:
 - Environment: `pwd; printf '%s\n' "$PATH"; command -v python3; python3 --version; command -v php; command -v git` — compare to the shell in the normal terminal. Login zsh is not necessarily identical to interactive zsh.
 - Large output: `head -c 100000 /dev/zero | tr '\000' x` — a bounded preview but a full 100000-byte file (unless login startup emits additional text).
 - Context: select another directory and capture a snippet there, then switch back; the inputs should not be mixed. A path typed but not applied must never execute.
-- Replay: execute an identical harmless script again. First Run warns, second Run confirms.
+- Replay: execute an identical harmless script again. A single Run starts it again; the previous execution is displayed as informational history.
 - Clipboard: verify that capture does not change clipboard before a run; copy report should not execute or send anything.
 
 If something fails, open Alfred's workflow debugger and report the error, a screenshot or the generated log. Do not test mutating migrations or deployment commands until the smoke tests pass.
@@ -113,3 +113,7 @@ Focus on a single copied snippet, a visible run, and returning the result. Accum
 ### v0.1.6 execution feedback
 
 History selection is in the Input header. Output has a separate large status line, elapsed time and result detail. Stop is red and visible only while the selected run is active; there is no dedicated Stop shortcut. The status glyph advances with the existing half-second pulse, without reloading the output on timer-only updates. Completed runs request focus on Copy & Close; Return is scoped to the Output pane so it does not intercept multiline editor input. The original ⌘⇧↩ shortcut remains available. The Return action is ignored before completion and for stale results. Native focus, Return routing and rendering need verification in Alfred. Capture rejection preserves the existing workspace and shows a notification rather than opening old input.
+
+### v0.1.7 repeat execution
+
+An identical completed script can be run again immediately. The Input footer shows the most recent completed matching run in the same directory and branch, using relative time, local date and exit code (or terminal status if no exit code is available). This is informational, not a confirmation. One globally active run remains enforced. The previous-run line is refreshed when input/context changes or a run completes.
