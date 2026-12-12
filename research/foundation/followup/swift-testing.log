@@ -1,0 +1,19 @@
+Build complete! (3,09 sec)
+Test Suite 'All tests' started at 2026-12-12 14:11:20.781.
+Test Suite 'All tests' passed at 2026-12-12 14:11:20.786.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.005) seconds
+◇ Test run started.
+↳ Testing Library Version: 2403
+↳ Target Platform: arm64e-apple-macos14.0
+◇ Test cacheHit() started.
+◇ Test supportedLocale(_:) started.
+◇ Test case passing 1 argument code → "en" to supportedLocale(_:) started.
+◇ Test case passing 1 argument code → "fr" to supportedLocale(_:) started.
+✔ Test cacheHit() passed after 0.001 seconds.
+✘ Test supportedLocale(_:) recorded an issue with 1 argument code → "fr" at Probe.swift:4:5: Expectation failed: ["en", "de"].contains(code)
+↳ ["en", "de"].contains(code) → false
+↳   code → "fr"
+✘ Test supportedLocale(_:) with 2 test cases failed after 0.001 seconds with 1 issue.
+✘ Test run with 2 tests in 0 suites failed after 0.001 seconds with 1 issue.
+Note: Some test targets reported failures:
+  - ProbeTests (Swift Testing)

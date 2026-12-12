@@ -1,2 +1,45 @@
-# chat-run
-Running commands in chat quick and easy way
+# ChatRun
+
+A lightweight native macOS utility for running copied shell snippets and returning their output to AI conversations — without searching for a terminal tab.
+
+**Version 0.2.0 — initial native release.** No Alfred, Python runtime, model, API key or cloud service is required. The original Alfred v0.1.8 prototype remains available in this repository: [Alfred instructions](README.alfred.md).
+
+## Install from source
+
+Requires macOS 15 or later and Swift/Xcode command-line tools. Build with Xcode 26 or later for Liquid Glass controls.
+
+```sh
+swift test --package-path macos/ChatRun
+bash scripts/install-app.sh --stable
+```
+
+The installer builds, signs, verifies and installs the release configuration into `~/Applications/ChatRun.app`. The configured local signing identity is used automatically. For a separate debug build, use `--dev` instead.
+
+Stable and Dev have separate bundle identifiers, settings, project registries and run histories. Quit Dev before launching Stable if they share a global shortcut. Update the running app through Terminal or another runner, not through its own active command.
+
+## Use
+
+1. Copy a complete shell snippet and press the capture shortcut (Stable default Option–Command–R; Dev default Control–Option–Command–R).
+2. Review the script and resolved project, worktree and branch. Register a project alias or explicitly choose a folder when needed.
+3. Press **Run** or Command–Return. Output streams into the floating workspace. Stop cancels the active process group; hiding the window does not cancel it.
+4. After completion, use **Copy & Close** (Command–Shift–Return) to copy the report. For long output, select **Compact** to inspect a deterministic excerpt of the full saved log, then **Copy Compact & Close**. Raw output and the full saved log remain available in the More menu.
+
+### Project context
+
+```sh
+# Project: ChatRun
+# Branch: main
+git status --short
+```
+
+An optional Worktree header selects an exact local worktree by basename or path. Project aliases are explicitly registered. Worktree and Branch must agree; unresolved or conflicting context blocks execution. Headerless snippets require a fresh explicit folder choice.
+
+### Compact reports
+
+Compact scans the saved log on demand, folds routine progress and repetition, preserves sampled diagnostics and outcomes, and marks omitted ranges. It requires no AI inference. It is an excerpt, not a guarantee that every relevant line survived; use the full saved log for dense or unfamiliar output.
+
+### Execution and privacy
+
+ChatRun runs one finite noninteractive login-zsh script at a time, with errexit and pipefail. It never automatically executes clipboard content or overwrites the clipboard on completion. It is not a sandbox, persistent terminal, or PTY. Scripts and logs can contain secrets; review them before sharing. There is no telemetry or external inference.
+
+See [native development and acceptance notes](docs/NATIVE_MACOS_DEV.md) for details, limitations, signing and verification, and [output-processing research](research/foundation/followup/README.md) for the Compact design and experiments.

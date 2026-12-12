@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "description": "Manual reference labels. A fact is recalled when any corresponding 1-based log line is selected. Do not expose these labels to the model. Useful groups are not required; labels are not exhaustive.",
+  "fixtures": [
+    {
+      "file": "build-install-success.log",
+      "status": "succeeded",
+      "exitCode": 0,
+      "lineCount": 76,
+      "critical": [
+        {
+          "fact": "test result",
+          "anyOfLineNumbers": [
+            60,
+            62
+          ]
+        },
+        {
+          "fact": "build version",
+          "anyOfLineNumbers": [
+            74
+          ]
+        },
+        {
+          "fact": "installation",
+          "anyOfLineNumbers": [
+            76
+          ]
+        }
+      ],
+      "useful": [
+        {
+          "fact": "signing mode (not a certificate verification claim)",
+          "anyOfLineNumbers": [
+            67
+          ]
+        },
+        {
+          "fact": "commit",
+          "anyOfLineNumbers": [
+            75
+          ]
+        },
+        {
+          "fact": "build",
+          "anyOfLineNumbers": [
+            34,
+            71
+          ]
+        }
+      ]
+    },
+    {
+      "file": "xctest-cancellation-failure.log",
+      "status": "failed",
+      "exitCode": 1,
+      "lineCount": 146,
+      "critical": [
+        {
+          "fact": "failed test and stop error",
+          "anyOfLineNumbers": [
+            129
+          ]
+        },
+        {
+          "fact": "unexpected exit",
+          "anyOfLineNumbers": [
+            130
+          ]
+        },
+        {
+          "fact": "third assertion",
+          "anyOfLineNumbers": [
+            131
+          ]
+        },
+        {
+          "fact": "overall test count",
+          "anyOfLineNumbers": [
+            138,
+            140
+          ]
+        }
+      ],
+      "useful": [
+        {
+          "fact": "compiler warning in runner",
+          "anyOfLineNumbers": [
+            30
+          ]
+        },
+        {
+          "fact": "compiler warning in GUI",
+          "anyOfLineNumbers": [
+            55
+          ]
+        },
+        {
+          "fact": "failed test identity",
+          "anyOfLineNumbers": [
+            129,
+            130,
+            131
+          ]
+        },
+        {
+          "fact": "compilation succeeded",
+          "anyOfLineNumbers": [
+            75
+          ]
+        }
+      ]
+    }
+  ]
+}

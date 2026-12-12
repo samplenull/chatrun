@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+dist/
+prefs.plist
+/build/
+/macos/ChatRun/.build/
+/macos/ChatRun/.swiftpm/

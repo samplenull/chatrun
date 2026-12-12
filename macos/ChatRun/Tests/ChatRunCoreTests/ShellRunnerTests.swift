@@ -1,0 +1,235 @@
+import XCTest
+import Foundation
+import Darwin
+@testable import ChatRunCore
+
+final class ShellRunnerTests: XCTestCase {
+    private var root: URL!
+    private var store: RunStore!
+    private var target: Target!
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("chatrun-runner-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        store = try RunStore(directory: root.appendingPathComponent("state"))
+        target = try Context.inspect(root.path)
+    }
+
+    override func tearDownWithError() throws {
+        store = nil
+        if let root { try FileManager.default.removeItem(at: root) }
+    }
+
+    private final class Observations {
+        private let lock = NSLock()
+        private var values: [(RunRecord, Data, Bool)] = []
+        private var failures: [String] = []
+        func append(_ event: ShellRunner.Event) {
+            lock.lock(); defer { lock.unlock() }
+            switch event {
+            case .update(let record, let data, let truncated): values.append((record, data, truncated))
+            case .rejected(let reason): failures.append(reason)
+            }
+        }
+        var updates: [(RunRecord, Data, Bool)] { lock.lock(); defer { lock.unlock() }; return values }
+        var rejected: [String] { lock.lock(); defer { lock.unlock() }; return failures }
+    }
+
+    private func execute(_ script: String, timeout: TimeInterval = 15,
+                         onEvent: ((ShellRunner.Event) -> Void)? = nil) throws -> (RunRecord, Data, Bool) {
+        let finished = expectation(description: "Run completed")
+        let observations = Observations()
+        let runner = ShellRunner(store: store) { event in
+            observations.append(event)
+            onEvent?(event)
+            switch event {
+            case .update(let record, _, _) where !record.status.active: finished.fulfill()
+            case .rejected: finished.fulfill()
+            default: break
+            }
+        }
+        runner.start(script: script, expected: target, projects: [:], chosen: target.path)
+        wait(for: [finished], timeout: timeout)
+        guard let result = observations.updates.last, !result.0.status.active else {
+            runner.stop()
+            throw ContextError("Missing terminal result: \(observations.rejected)")
+        }
+        return result
+    }
+
+    func testLoginShellPreservesMultilineCwdStderrAndExitCode() throws {
+        let script = """
+        value='hello world'
+        printf '%s\\n' "$value"
+        pwd
+        printf 'stderr\\n' >&2
+        exit 7
+        printf 'not reached\\n'
+        """
+        let (record, _, _) = try execute(script)
+        XCTAssertEqual(record.status, .failed, record.error ?? "")
+        XCTAssertEqual(record.exitCode, 7)
+        XCTAssertEqual(record.target, target)
+        let output = String(decoding: try store.rawOutput(record.id), as: UTF8.self)
+        XCTAssertTrue(output.contains("hello world\n"))
+        XCTAssertTrue(output.contains(target.path + "\n"))
+        XCTAssertTrue(output.contains("stderr\n"))
+        XCTAssertFalse(output.contains("not reached"))
+        XCTAssertEqual(try store.script(record.id), script)
+        XCTAssertEqual(store.history().first, record)
+        let report = try store.report(record)
+        XCTAssertTrue(report.contains("[status] failed\n[exit code] 7"))
+        XCTAssertTrue(report.contains("[script]\n" + script))
+        XCTAssertTrue(report.contains("[output]\n"))
+    }
+
+    func testPipefailStopsFollowingLine() throws {
+        let (record, _, _) = try execute("false | true\nprintf 'must not run\\n'")
+        XCTAssertEqual(record.status, .failed, record.error ?? "")
+        XCTAssertNotEqual(record.exitCode, 0)
+        XCTAssertFalse(String(decoding: try store.rawOutput(record.id), as: UTF8.self).contains("must not run"))
+    }
+
+    func testLargeOutputPreviewBoundAndFullLog() throws {
+        let (record, preview, truncated) = try execute("/usr/bin/head -c 150000 /dev/zero | /usr/bin/tr '\\0' x\nprintf 'TAIL'")
+        XCTAssertEqual(record.status, .succeeded, record.error ?? "")
+        let full = try store.rawOutput(record.id)
+        XCTAssertGreaterThanOrEqual(full.count, 150004)
+        XCTAssertTrue(full.suffix(4) == Data("TAIL".utf8))
+        XCTAssertTrue(truncated)
+        XCTAssertEqual(preview.count, RunStore.previewLimit)
+        XCTAssertEqual(preview, try store.preview(record.id))
+        XCTAssertTrue(try store.report(record).contains("Earlier output omitted"))
+    }
+
+    func testStreamingOutputArrivesBeforeTerminalStatus() throws {
+        let streamed = expectation(description: "Intermediate output")
+        let lock = NSLock()
+        var observed = false
+        let (record, _, _) = try execute("printf 'first\\n'\nsleep 1\nprintf 'last\\n'") { event in
+            guard case .update(let record, let data, _) = event, record.status.active,
+                  OutputText.plain(data).contains("first\n") else { return }
+            lock.lock()
+            if !observed { observed = true; streamed.fulfill() }
+            lock.unlock()
+        }
+        wait(for: [streamed], timeout: 1)
+        XCTAssertEqual(record.status, .succeeded)
+        XCTAssertTrue(OutputText.plain(try store.rawOutput(record.id)).contains("last\n"))
+    }
+
+    func testStopEscalatesOwnProcessGroup() throws {
+        let ready = expectation(description: "Child group started")
+        let finished = expectation(description: "Cancelled")
+        let observations = Observations()
+        let lock = NSLock()
+        var sawReady = false
+        let runner = ShellRunner(store: store) { event in
+            observations.append(event)
+            switch event {
+            case .update(let record, let data, _):
+                if !record.status.active { finished.fulfill() }
+                else if OutputText.plain(data).contains("started\n") {
+                    lock.lock()
+                    if !sawReady { sawReady = true; ready.fulfill() }
+                    lock.unlock()
+                }
+            case .rejected: finished.fulfill()
+            }
+        }
+        // A real external POSIX shell replaces zsh and sets its own TERM
+        // disposition before announcing readiness; zsh's wait/trap behavior
+        // must not turn this into a test of shell-specific wait semantics.
+        runner.start(script: """
+        exec /bin/sh -c 'trap "" TERM; printf "started\\n"; /bin/sleep 30; printf "not reached\\n"'
+        """,
+                     expected: target, projects: [:], chosen: target.path)
+        wait(for: [ready], timeout: 8)
+        runner.stop()
+        wait(for: [finished], timeout: 8)
+        guard let final = observations.updates.last?.0 else { return XCTFail("No run result") }
+        XCTAssertEqual(final.status, .cancelled, final.error ?? "")
+        XCTAssertEqual(final.exitCode, 137)
+        XCTAssertFalse(OutputText.plain(try store.rawOutput(final.id)).contains("not reached"))
+    }
+
+    func testGracefulStopWithExitedGroupLeader() throws {
+        let ready = expectation(description: "Shell ready")
+        let done = expectation(description: "Shell stopped")
+        let observations = Observations()
+        let lock = NSLock()
+        var sawReady = false
+        let runner = ShellRunner(store: store) { event in
+            observations.append(event)
+            switch event {
+            case .update(let record, let data, _):
+                if !record.status.active { done.fulfill() }
+                else if OutputText.plain(data).contains("ready\n") {
+                    lock.lock()
+                    if !sawReady { sawReady = true; ready.fulfill() }
+                    lock.unlock()
+                }
+            case .rejected: done.fulfill()
+            }
+        }
+        runner.start(script: """
+        exec /bin/sh -c 'trap "exit 143" TERM; printf "ready\\n"; /bin/sleep 30; printf "not reached\\n"'
+        """, expected: target, projects: [:], chosen: target.path)
+        wait(for: [ready], timeout: 8)
+        runner.stop()
+        wait(for: [done], timeout: 8)
+        let final = try XCTUnwrap(observations.updates.last?.0)
+        XCTAssertEqual(final.status, .cancelled, final.error ?? "")
+        XCTAssertEqual(final.exitCode, 143)
+        XCTAssertFalse(OutputText.plain(try store.rawOutput(final.id)).contains("not reached"))
+    }
+
+    func testRejectedContextCannotCreateHistoryOrExecute() throws {
+        let sentinel = root.appendingPathComponent("sentinel")
+        let other = root.appendingPathComponent("other")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+        let finished = expectation(description: "Rejected")
+        let observations = Observations()
+        let runner = ShellRunner(store: store) { event in
+            observations.append(event)
+            if case .rejected = event { finished.fulfill() }
+        }
+        runner.start(script: "touch '\(sentinel.path)'", expected: target, projects: [:], chosen: other.path)
+        wait(for: [finished], timeout: 8)
+        XCTAssertEqual(observations.rejected.count, 1)
+        XCTAssertTrue(store.history().isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sentinel.path))
+    }
+
+    func testRepeatRunStoresSeparateImmutableRecords() throws {
+        let script = "printf 'repeat\\n'"
+        let (first, _, _) = try execute(script)
+        let (second, _, _) = try execute(script)
+        XCTAssertNotEqual(first.id, second.id)
+        XCTAssertEqual(first.fingerprint, second.fingerprint)
+        XCTAssertEqual(store.history().count, 2)
+        XCTAssertEqual(try store.script(first.id), script)
+        XCTAssertEqual(try store.script(second.id), script)
+    }
+
+    func testInterruptedRecoveryAndExclusiveStore() throws {
+        let directory = root.appendingPathComponent("state")
+        XCTAssertThrowsError(try RunStore(directory: directory))
+        let record = try store.create(script: "pwd", target: target, project: nil)
+        store = nil
+        store = try RunStore(directory: directory)
+        let recovered = try XCTUnwrap(store.history().first)
+        XCTAssertEqual(recovered.id, record.id)
+        XCTAssertEqual(recovered.status, .interrupted)
+        XCTAssertNil(recovered.exitCode)
+        XCTAssertNotNil(recovered.error)
+    }
+
+    func testANSIIsPresentationOnlyAndUnsafeSequencesAreDiscarded() {
+        let bytes = Data("a\u{1b}[31mred\u{1b}[0m plain\u{1b}]52;c;dGVzdA==\u{7}\u{1b}[2J\r\nend".utf8)
+        XCTAssertEqual(OutputText.plain(bytes), "ared plain\nend")
+        let spans = OutputText.spans(bytes)
+        XCTAssertEqual(spans.first(where: { $0.text == "red" })?.color, .indexed(1))
+        XCTAssertEqual(OutputText.plain(Data("\u{1b}[38;2;10;20;30mRGB\u{1b}[mreset".utf8)), "RGBreset")
+    }
+}

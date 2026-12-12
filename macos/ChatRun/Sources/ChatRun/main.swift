@@ -1,0 +1,1545 @@
+import AppKit
+import Carbon
+import ChatRunCore
+
+private enum Shortcut: Int, CaseIterable {
+    case optionCommandR, controlOptionCommandR, controlOptionCommandSpace
+    var title: String {
+        switch self {
+        case .optionCommandR: return "⌥⌘R"
+        case .controlOptionCommandR: return "⌃⌥⌘R"
+        case .controlOptionCommandSpace: return "⌃⌥⌘Space"
+        }
+    }
+    var key: UInt32 { self == .controlOptionCommandSpace ? UInt32(kVK_Space) : UInt32(kVK_ANSI_R) }
+    var modifiers: UInt32 {
+        UInt32(optionKey | cmdKey | (self == .optionCommandR ? 0 : controlKey))
+    }
+}
+
+private final class HotKey {
+    private var handler: EventHandlerRef?
+    private var registration: EventHotKeyRef?
+    private var nextID: UInt32 = 0
+    private var activeID: UInt32 = 0
+    var onCapture: (() -> Void)?
+
+    init() {
+        var event = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
+                                  eventKind: UInt32(kEventHotKeyPressed))
+        let status = InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
+            guard let event, let context else { return OSStatus(eventNotHandledErr) }
+            let owner = Unmanaged<HotKey>.fromOpaque(context).takeUnretainedValue()
+            var identifier = EventHotKeyID()
+            let result = GetEventParameter(event, EventParamName(kEventParamDirectObject),
+                                           EventParamType(typeEventHotKeyID), nil,
+                                           MemoryLayout<EventHotKeyID>.size, nil, &identifier)
+            guard result == noErr, identifier.signature == 0x4354524E,
+                  identifier.id == owner.activeID else { return OSStatus(eventNotHandledErr) }
+            owner.onCapture?()
+            return noErr
+        }, 1, &event, Unmanaged.passUnretained(self).toOpaque(), &handler)
+        if status != noErr { handler = nil }
+    }
+
+    func register(_ shortcut: Shortcut) -> OSStatus {
+        guard handler != nil else { return OSStatus(eventNotHandledErr) }
+        nextID &+= 1
+        var candidate: EventHotKeyRef?
+        let status = RegisterEventHotKey(shortcut.key, shortcut.modifiers,
+            EventHotKeyID(signature: 0x4354524E, id: nextID),
+            GetApplicationEventTarget(), 0, &candidate)
+        guard status == noErr, let candidate else { return status }
+        if let registration { UnregisterEventHotKey(registration) }
+        registration = candidate
+        activeID = nextID
+        return noErr
+    }
+
+    deinit {
+        if let registration { UnregisterEventHotKey(registration) }
+        if let handler { RemoveEventHandler(handler) }
+    }
+}
+
+private final class WorkspaceWindow: NSWindow {
+    var onDismiss: (() -> Void)?
+    override func cancelOperation(_ sender: Any?) { onDismiss?() }
+}
+
+private final class Pane: NSViewController {
+    private let scroll = NSTextView.scrollableTextView()
+    let headerActions = NSStackView()
+    let headingGroup = NSStackView()
+    let leadingGroup = NSStackView()
+    private let emptyLabel = NSTextField(labelWithString: "Output will appear here")
+    var editor: NSTextView { scroll.documentView as! NSTextView }
+    let heading: String
+    let detail: String
+    let editable: Bool
+
+    init(_ heading: String, detail: String, editable: Bool) {
+        self.heading = heading
+        self.detail = detail
+        self.editable = editable
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func loadView() {
+        let root = WorkspaceSurface(role: .pane)
+        let title = NSTextField(labelWithString: heading)
+        title.font = .systemFont(ofSize: 13, weight: .semibold)
+        title.setContentHuggingPriority(.required, for: .horizontal)
+        let glyph = NSImageView()
+        glyph.image = WorkspaceAppearance.symbol(editable ? "terminal" : "text.alignleft", size: 13)
+        glyph.contentTintColor = .secondaryLabelColor
+        glyph.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            glyph.widthAnchor.constraint(equalToConstant: 16),
+            glyph.heightAnchor.constraint(equalToConstant: 16)
+        ])
+        headingGroup.orientation = .horizontal
+        headingGroup.alignment = .centerY
+        headingGroup.spacing = 7
+        headingGroup.addArrangedSubview(glyph)
+        headingGroup.addArrangedSubview(title)
+        headingGroup.setContentHuggingPriority(.required, for: .horizontal)
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        headerActions.orientation = .horizontal
+        headerActions.alignment = .centerY
+        headerActions.spacing = 8
+        leadingGroup.orientation = .horizontal
+        leadingGroup.alignment = .centerY
+        leadingGroup.spacing = 6
+        leadingGroup.addArrangedSubview(headingGroup)
+        let header = NSStackView(views: [leadingGroup, spacer, headerActions])
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = 6
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = false
+        editor.minSize = .zero
+        editor.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        editor.isVerticallyResizable = true
+        editor.isHorizontallyResizable = false
+        editor.autoresizingMask = [.width]
+        editor.textContainer?.widthTracksTextView = true
+        editor.textContainerInset = NSSize(width: 14, height: 14)
+        editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        editor.textColor = .labelColor
+        editor.insertionPointColor = .labelColor
+        editor.drawsBackground = true
+        editor.backgroundColor = NSColor(name: nil) { appearance in
+            let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            return dark ? NSColor(srgbRed: 0.105, green: 0.115, blue: 0.13, alpha: 1) : .textBackgroundColor
+        }
+        editor.isRichText = false
+        editor.importsGraphics = false
+        editor.isEditable = editable
+        editor.isSelectable = true
+        editor.isAutomaticQuoteSubstitutionEnabled = false
+        editor.isAutomaticDashSubstitutionEnabled = false
+        editor.isAutomaticTextReplacementEnabled = false
+        editor.isAutomaticSpellingCorrectionEnabled = false
+        editor.isAutomaticLinkDetectionEnabled = false
+        editor.isContinuousSpellCheckingEnabled = false
+        editor.isGrammarCheckingEnabled = false
+        editor.isAutomaticTextCompletionEnabled = false
+        editor.allowsUndo = editable
+        // The border and editor surface are opaque; only the outer window uses material.
+        for child in [header as NSView, scroll] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(child)
+        }
+        let divider = NSBox()
+        divider.boxType = .separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(divider)
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: root.topAnchor, constant: 1),
+            header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 13),
+            header.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -13),
+            header.heightAnchor.constraint(equalToConstant: 43),
+            divider.topAnchor.constraint(equalTo: header.bottomAnchor),
+            divider.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 1),
+            divider.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -1),
+            divider.heightAnchor.constraint(equalToConstant: 1),
+            scroll.topAnchor.constraint(equalTo: divider.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 1),
+            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -1),
+            scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -1)
+        ])
+        if !editable {
+            emptyLabel.font = .systemFont(ofSize: 13)
+            emptyLabel.textColor = .tertiaryLabelColor
+            emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(emptyLabel)
+            NSLayoutConstraint.activate([
+                emptyLabel.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+                emptyLabel.centerYAnchor.constraint(equalTo: scroll.centerYAnchor)
+            ])
+        }
+        view = root
+    }
+
+    func display(_ value: NSAttributedString) {
+        emptyLabel.isHidden = value.length != 0
+        guard let storage = editor.textStorage else { return }
+        let clip = scroll.contentView
+        let origin = clip.bounds.origin
+        let following = editor.bounds.maxY - clip.bounds.maxY < 28
+        let selection = editor.selectedRange()
+        let oldLength = storage.length
+        if oldLength <= value.length,
+           storage.string == (value.string as NSString).substring(to: oldLength),
+           storage.isEqual(to: value.attributedSubstring(from: NSRange(location: 0, length: oldLength))) {
+            if value.length > oldLength {
+                storage.append(value.attributedSubstring(from: NSRange(location: oldLength, length: value.length - oldLength)))
+            }
+        } else {
+            storage.setAttributedString(value)
+        }
+        editor.setSelectedRange(NSRange(location: min(selection.location, storage.length),
+                                       length: min(selection.length, max(0, storage.length - min(selection.location, storage.length)))))
+        if following { editor.scrollRangeToVisible(NSRange(location: storage.length, length: 0)) }
+        else { clip.scroll(to: origin); scroll.reflectScrolledClipView(clip) }
+    }
+}
+
+private enum Appearance: Int, CaseIterable {
+    case system, light, dark
+    var title: String { ["System", "Light", "Dark"][rawValue] }
+    var value: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
+private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate {
+    private let hotKey = HotKey()
+    private var shortcut: Shortcut?
+    private var statusItem: NSStatusItem!
+    private var workspace: WorkspaceWindow?
+    private var previousApp: NSRunningApplication?
+    private let input = Pane("Input", detail: "", editable: true)
+    private let output = Pane("Output", detail: "", editable: false)
+    private let runButton = NSButton(title: "Run", target: nil, action: nil)
+    private let copyButton = NSButton(title: "Copy & Close", target: nil, action: nil)
+    private let stopButton = NSButton(title: "Stop", target: nil, action: nil)
+    private let captureButton = NSButton(title: "", target: nil, action: nil)
+    private let moreButton = NSButton(title: "", target: nil, action: nil)
+    private let statusSurface = WorkspaceSurface(role: .status)
+    private let statusGlyph = NSImageView()
+    private let lastRunLabel = NSTextField(labelWithString: "")
+    private let contextGlyph = NSImageView()
+    private let historyButton = NSButton(title: "History", target: nil, action: nil)
+    private let statusLabel = NSTextField(labelWithString: "Ready")
+    private let outputMode = NSSegmentedControl(labels: ["Output", "Compact"], trackingMode: .selectOne, target: nil, action: nil)
+    private var compactTask: Task<Void, Never>?
+    private var compactOutput: CompactOutput?
+    private var offersCompact = false
+    private var showingCompact: Bool { outputMode.selectedSegment == 1 }
+    private let spinner = NSProgressIndicator()
+    private var runStore: RunStore?
+    private var runner: ShellRunner?
+    private var runStoreError: String?
+    private var records: [RunRecord] = []
+    private var running = false
+    private var activeRecord: RunRecord?
+    private var currentRecord: RunRecord?
+    private var currentData = Data()
+    private var currentTruncated = false
+    private var inspection: RunRecord?
+    private var inspectionData = Data()
+    private var inspectionTruncated = false
+    private var savedDraft: String?
+    private var elapsedTimer: Timer?
+    private var completionFocus = false
+    private var launchTime: Date?
+    private var modalDepth = 0
+    private var rawCopyInProgress = false
+    private var historyHint: String?
+    private let footer = NSTextField(labelWithString: "Capture a shell snippet to begin.")
+    private let chooseButton = NSButton(title: "Choose Folder…", target: nil, action: nil)
+    private let createButton = NSButton(title: "Create Worktree…", target: nil, action: nil)
+    private let contextQueue = DispatchQueue(label: "chatrun.context", qos: .userInitiated)
+    private var projects: [String: Project] = [:]
+    private var registryError: String?
+    private var chosen: String?
+    private var target: Target?
+    private var lastHeaders: Headers?
+    private var pending: DispatchWorkItem?
+    private var revision = 0
+    private var creating = false
+    private var appearance: Appearance = .system
+    private let fontSizes = [12, 13, 14, 15, 16, 18, 20, 22]
+    private var fontSize = 15
+    private var supportDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(appTitle, isDirectory: true)
+    }
+    private var store: ProjectStore { ProjectStore(directory: supportDirectory) }
+    private var captured = false
+    private var clipboardError: String?
+    private var keyMonitor: Any?
+    private var isDev: Bool { Bundle.main.bundleIdentifier == "com.samplenull.chatrun.dev" }
+    private var appTitle: String { isDev ? "ChatRun Dev" : "ChatRun" }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        appearance = Appearance(rawValue: UserDefaults.standard.integer(forKey: "appearance")) ?? .system
+        NSApp.appearance = appearance.value
+        let savedSize = UserDefaults.standard.integer(forKey: "editorFontSize")
+        if fontSizes.contains(savedSize) { fontSize = savedSize }
+        do { projects = try store.load() } catch { registryError = error.localizedDescription }
+        let directory = supportDirectory
+        contextQueue.async { [self] in
+            let result = Result { () -> (RunStore, [RunRecord]) in
+                let store = try RunStore(directory: directory)
+                return (store, store.history())
+            }
+            DispatchQueue.main.async { [self] in
+                switch result {
+                case .success(let (store, records)):
+                    self.runStore = store
+                    self.records = records
+                    self.runner = ShellRunner(store: store) { [weak self] event in
+                        DispatchQueue.main.async { self?.handleRunEvent(event) }
+                    }
+                case .failure(let error): self.runStoreError = error.localizedDescription
+                }
+                self.rebuildHistory()
+                self.updateActions()
+            }
+        }
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.button?.image = StatusGlyph.image(dev: isDev)
+        statusItem.button?.toolTip = appTitle
+        statusItem.button?.setAccessibilityLabel(appTitle)
+        hotKey.onCapture = { [weak self] in self?.capture(nil) }
+        let saved = UserDefaults.standard.object(forKey: "shortcut") as? Int
+        let preferred = saved.flatMap(Shortcut.init(rawValue:)) ?? (isDev ? .controlOptionCommandR : .optionCommandR)
+        let result = hotKey.register(preferred)
+        if result == noErr { shortcut = preferred }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, let window = self.workspace, event.window === window,
+                  window.attachedSheet == nil, self.modalDepth == 0 else { return event }
+            if event.keyCode == 53 { self.dismiss(); return nil }
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                .intersection([.command, .shift, .control, .option])
+            if event.keyCode == 36 || event.keyCode == 76 {
+                if mods == [.command, .shift] { self.copyAndClose(nil); return nil }
+                if mods == [.command] { self.runCommand(nil); return nil }
+                if mods.isEmpty, self.completionFocus, self.copyButton.isEnabled,
+                   window.firstResponder !== self.input.editor {
+                    self.copyAndClose(nil); return nil
+                }
+            }
+            return event
+        }
+        rebuildMenu()
+        if result != noErr {
+            reportHotKeyFailure(preferred, status: result)
+        }
+    }
+
+    private func rebuildMenu() {
+        let menu = NSMenu()
+        func item(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.target = self
+            return item
+        }
+        menu.addItem(item("Capture Clipboard", #selector(capture(_:))))
+        menu.addItem(item("Show Workspace", #selector(resume(_:))))
+        menu.addItem(item("Import Alfred Projects…", #selector(importProjects(_:))))
+        if !projects.isEmpty {
+            let manage = NSMenuItem(title: "Registered Projects", action: nil, keyEquivalent: "")
+            let aliases = NSMenu()
+            for project in projects.values.sorted(by: { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) {
+                let alias = item("Forget " + project.name + "…", #selector(forgetProject(_:)))
+                alias.representedObject = Context.alias(project.name)
+                alias.toolTip = project.root
+                aliases.addItem(alias)
+            }
+            manage.submenu = aliases
+            menu.addItem(manage)
+        }
+        let shortcuts = NSMenuItem(title: "Global Shortcut", action: nil, keyEquivalent: "")
+        let choices = NSMenu()
+        for choice in Shortcut.allCases {
+            let option = item(choice.title, #selector(changeShortcut(_:)))
+            option.tag = choice.rawValue
+            option.state = shortcut == choice ? .on : .off
+            choices.addItem(option)
+        }
+        shortcuts.submenu = choices
+        menu.addItem(shortcuts)
+        let appearanceItem = NSMenuItem(title: "Appearance", action: nil, keyEquivalent: "")
+        let appearances = NSMenu()
+        for choice in Appearance.allCases {
+            let option = item(choice.title, #selector(changeAppearance(_:)))
+            option.tag = choice.rawValue
+            option.state = appearance == choice ? .on : .off
+            appearances.addItem(option)
+        }
+        appearanceItem.submenu = appearances
+        menu.addItem(appearanceItem)
+        let fontItem = NSMenuItem(title: "Editor Font Size", action: nil, keyEquivalent: "")
+        let sizes = NSMenu()
+        for size in fontSizes {
+            let option = item("\(size) pt", #selector(changeFontSize(_:)))
+            option.tag = size
+            option.state = fontSize == size ? .on : .off
+            sizes.addItem(option)
+        }
+        fontItem.submenu = sizes
+        menu.addItem(fontItem)
+        if shortcut == nil {
+            let message = NSMenuItem(title: "Shortcut unavailable", action: nil, keyEquivalent: "")
+            message.isEnabled = false
+            menu.addItem(message)
+        }
+        menu.addItem(.separator())
+        menu.addItem(item("About \(appTitle)", #selector(showAbout(_:))))
+        menu.addItem(item("Quit \(appTitle)", #selector(quit(_:)), key: "q"))
+        statusItem.menu = menu
+    }
+
+    @objc private func changeFontSize(_ sender: NSMenuItem) {
+        guard fontSizes.contains(sender.tag) else { return }
+        fontSize = sender.tag
+        UserDefaults.standard.set(fontSize, forKey: "editorFontSize")
+        applyFontSize()
+        rebuildMenu()
+    }
+
+    private func applyFontSize() {
+        for pane in [input, output] {
+            pane.editor.font = .monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular)
+        }
+        if captured { highlightScript(input.editor.string) }
+        if workspace != nil { renderCurrentOutput() }
+    }
+
+    @objc private func changeAppearance(_ sender: NSMenuItem) {
+        guard let choice = Appearance(rawValue: sender.tag) else { return }
+        appearance = choice
+        UserDefaults.standard.set(choice.rawValue, forKey: "appearance")
+        NSApp.appearance = choice.value
+        if captured { highlightScript(input.editor.string) }
+        if workspace != nil { renderCurrentOutput() }
+        rebuildMenu()
+    }
+
+    @objc private func changeShortcut(_ sender: NSMenuItem) {
+        guard let choice = Shortcut(rawValue: sender.tag), choice != shortcut else { return }
+        let status = hotKey.register(choice)
+        guard status == noErr else { reportHotKeyFailure(choice, status: status); return }
+        shortcut = choice
+        UserDefaults.standard.set(choice.rawValue, forKey: "shortcut")
+        rebuildMenu()
+    }
+
+    private func reportHotKeyFailure(_ choice: Shortcut, status: OSStatus) {
+        modalDepth += 1
+        defer { modalDepth -= 1 }
+        let alert = NSAlert()
+        alert.messageText = "Could not register \(choice.title)"
+        alert.informativeText = "macOS returned \(status). The shortcut may already be in use. Choose another in the menu bar. Clipboard capture is still available there."
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
+    }
+
+    private func makeWindow() -> WorkspaceWindow {
+        let window = WorkspaceWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 550),
+                                     styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
+                                     backing: .buffered, defer: false)
+        window.title = appTitle
+        window.minSize = NSSize(width: 800, height: 380)
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        window.onDismiss = { [weak self] in self?.dismiss() }
+        window.animationBehavior = .utilityWindow
+        window.level = .floating
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        let split = NSSplitViewController()
+        split.splitView.isVertical = true
+        split.splitView.dividerStyle = .thin
+        split.splitView.autosaveName = "WorkspaceSplit"
+        for pane in [input, output] {
+            let item = NSSplitViewItem(viewController: pane)
+            item.minimumThickness = 300
+            item.canCollapse = false
+            split.addSplitViewItem(item)
+        }
+        configureExecutionControls()
+        input.headerActions.addArrangedSubview(historyButton)
+        output.leadingGroup.addArrangedSubview(outputMode)
+        output.headerActions.addArrangedSubview(statusSurface)
+        let header = makeWorkspaceHeader()
+        let controller = NSViewController()
+        let background = NSVisualEffectView()
+        background.material = .windowBackground
+        background.blendingMode = .behindWindow
+        background.state = .followsWindowActiveState
+        controller.view = background
+        controller.addChild(split)
+        let splitContent = split.view
+        splitContent.translatesAutoresizingMaskIntoConstraints = false
+        footer.translatesAutoresizingMaskIntoConstraints = false
+        footer.font = .systemFont(ofSize: 12)
+        footer.textColor = .secondaryLabelColor
+        footer.lineBreakMode = .byTruncatingMiddle
+        footer.setAccessibilityLabel("Input context and validation")
+        background.addSubview(splitContent)
+        header.translatesAutoresizingMaskIntoConstraints = false
+        background.addSubview(header)
+        chooseButton.target = self
+        chooseButton.action = #selector(chooseFolder(_:))
+        createButton.target = self
+        createButton.action = #selector(createWorktree(_:))
+        for button in [chooseButton, createButton] {
+            button.bezelStyle = .rounded
+            button.controlSize = .small
+            button.isEnabled = false
+            button.setContentHuggingPriority(.required, for: .horizontal)
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        contextGlyph.image = WorkspaceAppearance.symbol("folder", size: 12)
+        contextGlyph.contentTintColor = .secondaryLabelColor
+        contextGlyph.translatesAutoresizingMaskIntoConstraints = false
+        contextGlyph.widthAnchor.constraint(equalToConstant: 15).isActive = true
+        contextGlyph.heightAnchor.constraint(equalToConstant: 15).isActive = true
+        footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        lastRunLabel.font = .systemFont(ofSize: 11)
+        lastRunLabel.textColor = .tertiaryLabelColor
+        lastRunLabel.lineBreakMode = .byTruncatingTail
+        lastRunLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let space = NSView()
+        space.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let bar = NSStackView(views: [contextGlyph, footer, chooseButton, createButton, space, lastRunLabel])
+        bar.orientation = .horizontal
+        bar.alignment = .centerY
+        bar.spacing = 7
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        background.addSubview(bar)
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: background.topAnchor, constant: 7),
+            header.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 84),
+            header.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -16),
+            header.heightAnchor.constraint(equalToConstant: 38),
+            splitContent.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 9),
+            splitContent.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
+            splitContent.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -14),
+            splitContent.bottomAnchor.constraint(equalTo: bar.topAnchor, constant: -10),
+            bar.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 16),
+            bar.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -16),
+            bar.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -12),
+            bar.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
+            lastRunLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 290)
+        ])
+        window.contentViewController = controller
+        window.setFrameAutosaveName("WorkspaceWindow")
+        // Old persisted frames may be narrower than the new content minimum.
+        if window.frame.width < window.minSize.width || window.frame.height < window.minSize.height {
+            window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: max(window.frame.width, window.minSize.width), height: max(window.frame.height, window.minSize.height))), display: false)
+        }
+        input.editor.delegate = self
+        applyFontSize()
+        rebuildHistory()
+        updateActions()
+        return window
+    }
+
+    private func showWorkspace() {
+        if let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            previousApp = front
+        }
+        if workspace == nil { workspace = makeWindow() }
+        guard let window = workspace else { return }
+        if !window.isVisible {
+            let mouse = NSEvent.mouseLocation
+            if let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main {
+                let area = screen.visibleFrame
+                let size = window.frame.size
+                window.setFrameOrigin(NSPoint(x: area.midX - size.width / 2, y: area.midY - size.height / 2))
+            }
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        if completionFocus && copyButton.isEnabled { focusCopyAction() }
+        else if !running { window.makeFirstResponder(input.editor) }
+        renderCurrentOutput()
+        updateElapsedTimer()
+    }
+
+    @objc private func capture(_ sender: Any?) {
+        if creating || running || rawCopyInProgress || modalDepth > 0 || workspace?.attachedSheet != nil { showWorkspace(); return }
+        let snapshot = NSPasteboard.general.string(forType: .string)
+        showWorkspace()
+        clipboardError = snapshot == nil ? "Clipboard has no readable text." : nil
+        input.editor.string = snapshot ?? ""
+        input.editor.undoManager?.removeAllActions()
+        input.editor.setSelectedRange(NSRange(location: 0, length: 0))
+        input.editor.scrollRangeToVisible(NSRange(location: 0, length: 0))
+        inspection = nil
+        savedDraft = nil
+        clearResult()
+        input.editor.isEditable = true
+        rebuildHistory()
+        captured = true
+        chosen = nil
+        lastHeaders = nil
+        refreshContext()
+        workspace?.makeFirstResponder(input.editor)
+    }
+
+    @objc private func resume(_ sender: Any?) { showWorkspace() }
+
+    func textDidChange(_ notification: Notification) {
+        guard !running, !creating, inspection == nil else { return }
+        if currentRecord != nil { clearResult() }
+        completionFocus = false
+        clipboardError = nil
+        captured = true
+        refreshContext()
+    }
+
+    private func refreshContext() {
+        pending?.cancel()
+        revision += 1
+        let token = revision
+        target = nil
+        historyHint = nil
+        updateActions()
+        chooseButton.isEnabled = false
+        createButton.isEnabled = false
+        chooseButton.isHidden = true
+        createButton.isHidden = true
+        guard captured, !creating, !running, inspection == nil else { return }
+        let script = input.editor.string
+        highlightScript(script)
+        if let clipboardError { footer.stringValue = clipboardError; return }
+        guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            footer.stringValue = "Input is empty."; return
+        }
+        guard script.utf8.count <= 60 * 1024 else {
+            footer.stringValue = "Input exceeds 60 KiB."; return
+        }
+        if let registryError { footer.stringValue = "Project registry unavailable: " + registryError; return }
+        do {
+            let headers = try Headers.parse(script)
+            if lastHeaders != headers { chosen = nil }
+            lastHeaders = headers
+            let entry = headers.project.flatMap { projects[Context.alias($0)] }
+            chooseButton.title = headers.project == nil ? "Choose Folder…" : (entry == nil ? "Register Project…" : "Choose Worktree…")
+            chooseButton.isEnabled = true
+            chooseButton.isHidden = false
+            footer.stringValue = "Resolving context…"
+            let registry = projects
+            let selected = chosen
+            let work = DispatchWorkItem { [weak self] in
+                let result = Result { try Context.resolve(headers, projects: registry, chosen: selected) }
+                let syntax = Result { try Context.validateScript(script) }
+                DispatchQueue.main.async {
+                    guard let self, self.revision == token, !self.creating else { return }
+                    switch result {
+                    case .success(let resolved):
+                        let label = [headers.project, resolved.branch, resolved.path].compactMap { $0 }.joined(separator: "  ·  ")
+                        switch syntax {
+                        case .success:
+                            self.target = resolved
+                            if headers.project != nil { self.chooseButton.isEnabled = false }
+                            let fingerprint = RunRecord.fingerprint(script: script, target: resolved)
+                            if let previous = self.records.first(where: { !$0.status.active && $0.fingerprint == fingerprint }) {
+                                self.historyHint = self.lastRunDescription(previous)
+                            }
+                            self.footer.stringValue = [Context.formatWarning(script), label].compactMap { $0 }.joined(separator: "  ·  ")
+                        case .failure(let error):
+                            self.footer.stringValue = label + "  ·  " + error.localizedDescription
+                        }
+                        self.footer.toolTip = self.footer.stringValue
+                    case .failure(let error):
+                        self.footer.stringValue = [Context.formatWarning(script), error.localizedDescription].compactMap { $0 }.joined(separator: "  ·  ")
+                        self.footer.toolTip = self.footer.stringValue
+                        self.createButton.isEnabled = entry?.common != nil && headers.branch != nil
+                    }
+                    self.updateActions()
+                }
+            }
+            pending = work
+            contextQueue.asyncAfter(deadline: .now() + 0.18, execute: work)
+        } catch { footer.stringValue = error.localizedDescription }
+    }
+
+    // Temporary attributes leave the literal script, selection and undo history intact.
+    private func highlightScript(_ script: String) {
+        guard let layout = input.editor.layoutManager else { return }
+        let whole = NSRange(location: 0, length: (script as NSString).length)
+        guard whole.length > 0 else { return }
+        layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: whole)
+        for token in ShellHighlight.tokens(in: script) {
+            layout.addTemporaryAttribute(.foregroundColor, value: SyntaxPalette.color(token.kind),
+                                         forCharacterRange: token.range)
+        }
+    }
+
+    @objc private func chooseFolder(_ sender: Any?) {
+        guard !creating, !running, inspection == nil, let headers = try? Headers.parse(input.editor.string), let window = workspace else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        let existing = headers.project.flatMap { projects[Context.alias($0)] }
+        if let existing { panel.directoryURL = URL(fileURLWithPath: existing.root) }
+        let token = revision
+        panel.beginSheetModal(for: window) { [weak self] result in
+            guard let self, result == .OK, let path = panel.url?.path, self.revision == token else { return }
+            self.setBusy(true)
+            let registry = self.projects
+            let store = self.store
+            self.contextQueue.async {
+                let result = Result { () -> ([String: Project], String) in
+                    let directory = try Context.directory(path)
+                    var updated = registry
+                    if let name = headers.project {
+                        let key = Context.alias(name)
+                        if let existing {
+                            let resolved = try Context.resolve(headers, projects: registry, chosen: directory)
+                            guard resolved.path == directory else { throw ContextError("Chosen directory does not match registered project and headers.") }
+                            guard existing.common == resolved.common else { throw ContextError("Repository identity mismatch.") }
+                        } else {
+                            updated[key] = try Context.register(name: name, selected: directory)
+                            try store.save(updated)
+                        }
+                    }
+                    return (updated, directory)
+                }
+                DispatchQueue.main.async {
+                    self.setBusy(false)
+                    switch result {
+                    case .success(let (updated, directory)):
+                        self.projects = updated
+                        self.rebuildMenu()
+                        self.chosen = directory
+                        self.refreshContext()
+                    case .failure(let error):
+                        self.refreshContext()
+                        self.presentError(error)
+                    }
+                }
+            }
+        }
+    }
+
+    @objc private func createWorktree(_ sender: Any?) {
+        guard !creating, !running, inspection == nil, let headers = try? Headers.parse(input.editor.string),
+              let name = headers.project, let branch = headers.branch,
+              let entry = projects[Context.alias(name)], let window = workspace else { return }
+        let panel = NSSavePanel()
+        panel.title = "New Git Worktree"
+        panel.prompt = "Choose Path"
+        panel.canCreateDirectories = true
+        let root = URL(fileURLWithPath: entry.root)
+        if let wanted = headers.worktree, wanted.hasPrefix("/") || wanted.hasPrefix("~/") {
+            let url = URL(fileURLWithPath: (wanted as NSString).expandingTildeInPath)
+            panel.directoryURL = url.deletingLastPathComponent()
+            panel.nameFieldStringValue = url.lastPathComponent
+        } else {
+            panel.directoryURL = root.deletingLastPathComponent()
+            panel.nameFieldStringValue = headers.worktree ?? root.lastPathComponent + "-" + branch.replacingOccurrences(of: "/", with: "-")
+        }
+        let token = revision
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .OK, let path = panel.url?.path, self.revision == token else { return }
+            self.setBusy(true)
+            self.contextQueue.async {
+                let remotes = Result { try Context.branchOptions(project: entry, branch: branch) }
+                DispatchQueue.main.async {
+                    switch remotes {
+                    case .failure(let error): self.setBusy(false); self.refreshContext(); self.presentError(error)
+                    case .success(let options):
+                        let alert = NSAlert()
+                        alert.messageText = "Create Git worktree?"
+                        alert.informativeText = "Project: \(name)\nBranch: \(branch)\nPath: \(path)\n\nThis changes Git state but does not run the clipboard script."
+                        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 26))
+                        if !options.localExists {
+                            if !options.remotes.isEmpty {
+                                picker.addItems(withTitles: options.remotes)
+                                alert.informativeText += "\nCreate a local tracking branch from the selected fetched remote."
+                            } else {
+                                guard !options.bases.isEmpty else {
+                                    self.setBusy(false); self.refreshContext()
+                                    self.presentError(ContextError("No base branch is available. Fetch or create a base branch first."))
+                                    return
+                                }
+                                picker.addItem(withTitle: "Choose base branch…")
+                                picker.addItems(withTitles: options.bases)
+                                picker.selectItem(at: 0)
+                                alert.informativeText += "\nCreate a new local branch from an explicitly chosen base."
+                            }
+                            alert.accessoryView = picker
+                        }
+                        alert.addButton(withTitle: "Create")
+                        alert.addButton(withTitle: "Cancel")
+                        alert.beginSheetModal(for: window) { response in
+                            guard response == .alertFirstButtonReturn else { self.setBusy(false); self.refreshContext(); return }
+                            let remote = options.remotes.isEmpty ? nil : picker.titleOfSelectedItem
+                            let needsBase = !options.localExists && options.remotes.isEmpty
+                            guard !needsBase || picker.indexOfSelectedItem > 0 else {
+                                self.setBusy(false); self.refreshContext()
+                                self.presentError(ContextError("Choose the base branch explicitly."))
+                                return
+                            }
+                            let base = needsBase ? picker.titleOfSelectedItem : nil
+                            self.contextQueue.async {
+                                let result = Result { try Context.createWorktree(project: entry, headers: headers, destination: path, remote: remote, baseRef: base) }
+                                DispatchQueue.main.async {
+                                    self.setBusy(false)
+                                    self.refreshContext()
+                                    if case .failure(let error) = result { self.presentError(error) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @objc private func importProjects(_ sender: Any?) {
+        guard !running, !creating, !rawCopyInProgress, registryError == nil else { return }
+        showWorkspace()
+        guard let window = workspace, window.attachedSheet == nil else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Import Alfred Project Registry"
+        panel.message = "Choose Alfred's state.json. Only validated project aliases will be imported."
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = supportDirectory.deletingLastPathComponent()
+            .appendingPathComponent("Alfred/Workflow Data/com.samplenull.chatrun", isDirectory: true)
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .OK, let source = panel.url else { return }
+            self.setBusy(true)
+            let registry = self.projects
+            let store = self.store
+            self.contextQueue.async {
+                let result = Result { try store.previewAlfredImport(from: source, existing: registry) }
+                DispatchQueue.main.async {
+                    switch result {
+                    case .failure(let error):
+                        self.setBusy(false); self.refreshContext(); self.presentError(error)
+                    case .success(let plan):
+                        let alert = NSAlert()
+                        alert.messageText = "Import \(plan.imported.count) project aliases?"
+                        alert.informativeText = "Existing aliases, Alfred state and all run history remain unchanged. \(plan.skipped) unavailable or conflicting entries will be skipped.\n\n" + plan.imported.joined(separator: ", ")
+                        if plan.imported.isEmpty {
+                            alert.addButton(withTitle: "OK")
+                            alert.beginSheetModal(for: window) { _ in self.setBusy(false); self.refreshContext() }
+                            return
+                        }
+                        alert.addButton(withTitle: "Import")
+                        alert.addButton(withTitle: "Cancel")
+                        alert.beginSheetModal(for: window) { response in
+                            guard response == .alertFirstButtonReturn else { self.setBusy(false); self.refreshContext(); return }
+                            self.saveRegistry(plan.projects)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @objc private func forgetProject(_ sender: NSMenuItem) {
+        guard !running, !creating, !rawCopyInProgress, registryError == nil,
+              let key = sender.representedObject as? String, let project = projects[key] else { return }
+        showWorkspace()
+        guard let window = workspace, window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "Forget \(project.name)?"
+        alert.informativeText = "Only the ChatRun project alias is removed. Git repositories, worktrees, files and history are unchanged."
+        alert.addButton(withTitle: "Forget")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertFirstButtonReturn else { return }
+            var updated = self.projects
+            updated.removeValue(forKey: key)
+            self.setBusy(true)
+            self.saveRegistry(updated)
+        }
+    }
+
+    private func saveRegistry(_ registry: [String: Project]) {
+        let store = self.store
+        contextQueue.async {
+            let result = Result { try store.save(registry) }
+            DispatchQueue.main.async {
+                self.setBusy(false)
+                switch result {
+                case .success:
+                    self.projects = registry
+                    self.chosen = nil
+                    self.rebuildMenu()
+                    self.refreshContext()
+                case .failure(let error):
+                    self.refreshContext()
+                    self.presentError(error)
+                }
+            }
+        }
+    }
+
+    private func setBusy(_ busy: Bool) {
+        creating = busy
+        input.editor.isEditable = !busy && !running && inspection == nil
+        chooseButton.isEnabled = false
+        createButton.isEnabled = false
+        if busy { footer.stringValue = "Updating project context…" }
+        updateActions()
+        if !busy { hideAfterFocusLoss() }
+    }
+
+    private func presentError(_ error: Error) {
+        guard let workspace else { return }
+        let alert = NSAlert(error: error)
+        alert.beginSheetModal(for: workspace)
+    }
+
+
+    // MARK: - Execution controls and unified system toolbar
+
+    private func configureExecutionControls() {
+        for (button, selector, symbol, help) in [
+            (runButton, #selector(runCommand(_:)), "play.fill", "Run (⌘↩)"),
+            (copyButton, #selector(copyAndClose(_:)), "doc.on.doc", "Copy report and close (⌘⇧↩)"),
+            (stopButton, #selector(stopCommand(_:)), "stop.fill", "Stop the active process group")
+        ] {
+            button.target = self
+            button.action = selector
+            button.image = WorkspaceAppearance.symbol(symbol)
+            button.toolTip = help
+            WorkspaceAppearance.action(button, destructive: button === stopButton)
+        }
+        WorkspaceAppearance.subtle(captureButton, symbol: "clipboard", help: "Capture Clipboard")
+        captureButton.target = self
+        captureButton.action = #selector(capture(_:))
+        WorkspaceAppearance.subtle(moreButton, symbol: "ellipsis", help: "More actions")
+        moreButton.target = self
+        moreButton.action = #selector(showWorkspaceActions(_:))
+        outputMode.controlSize = .small
+        outputMode.selectedSegment = 0
+        outputMode.target = self
+        outputMode.action = #selector(changeOutputMode(_:))
+        outputMode.isHidden = true
+        outputMode.setEnabled(false, forSegment: 1)
+        outputMode.setAccessibilityLabel("Output and report format")
+        outputMode.setToolTip("Show the original preview and copy the standard report", forSegment: 0)
+        outputMode.setToolTip("Scan the saved log and copy a compact report with numbered excerpts", forSegment: 1)
+        stopButton.isHidden = true
+        copyButton.isHidden = true
+        statusLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.lineBreakMode = .byTruncatingTail
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        statusGlyph.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            spinner.widthAnchor.constraint(equalToConstant: 14),
+            spinner.heightAnchor.constraint(equalToConstant: 14),
+            statusGlyph.widthAnchor.constraint(equalToConstant: 13),
+            statusGlyph.heightAnchor.constraint(equalToConstant: 13)
+        ])
+        spinner.isHidden = true
+        let statusRow = NSStackView(views: [statusGlyph, spinner, statusLabel])
+        statusRow.orientation = .horizontal
+        statusRow.alignment = .centerY
+        statusRow.spacing = 5
+        statusRow.translatesAutoresizingMaskIntoConstraints = false
+        statusSurface.addSubview(statusRow)
+        NSLayoutConstraint.activate([
+            statusRow.leadingAnchor.constraint(equalTo: statusSurface.leadingAnchor, constant: 8),
+            statusRow.trailingAnchor.constraint(equalTo: statusSurface.trailingAnchor, constant: -8),
+            statusRow.topAnchor.constraint(equalTo: statusSurface.topAnchor, constant: 5),
+            statusRow.bottomAnchor.constraint(equalTo: statusSurface.bottomAnchor, constant: -5)
+        ])
+        WorkspaceAppearance.action(historyButton)
+        historyButton.controlSize = .small
+        historyButton.font = .systemFont(ofSize: 11, weight: .medium)
+        historyButton.image = WorkspaceAppearance.symbol("clock.arrow.circlepath", size: 12)
+        historyButton.target = self
+        historyButton.action = #selector(showHistory(_:))
+        historyButton.setAccessibilityLabel("Run history")
+        historyButton.toolTip = "Browse previous runs"
+    }
+
+    private func makeWorkspaceHeader() -> NSStackView {
+        let title = NSTextField(labelWithString: "ChatRun")
+        title.font = .systemFont(ofSize: 17, weight: .semibold)
+        title.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let brand = NSStackView(views: [title])
+        brand.orientation = .horizontal
+        brand.alignment = .centerY
+        brand.spacing = 7
+        if isDev {
+            let tag = NSTextField(labelWithString: "DEV")
+            tag.font = .monospacedSystemFont(ofSize: 10, weight: .semibold)
+            tag.textColor = .secondaryLabelColor
+            brand.addArrangedSubview(tag)
+        }
+        let space = NSView()
+        space.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let actions = NSStackView(views: [captureButton, moreButton, runButton, copyButton, stopButton])
+        actions.orientation = .horizontal
+        actions.alignment = .centerY
+        actions.spacing = 10
+        actions.setCustomSpacing(16, after: moreButton)
+        let header = NSStackView(views: [brand, space, actions])
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = 12
+        return header
+    }
+
+    @objc private func showWorkspaceActions(_ sender: NSButton) {
+        completionFocus = false
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, action: Selector, enabled: Bool) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.isEnabled = enabled
+            menu.addItem(item)
+        }
+        let canRead = displayedRecord != nil && !running && !creating && !rawCopyInProgress
+        add("Copy Raw Output", action: #selector(copyRawOutput(_:)), enabled: canRead)
+        add("Reveal Full Log in Finder", action: #selector(revealLog(_:)), enabled: canRead)
+        menu.addItem(.separator())
+        add("Capture Clipboard", action: #selector(capture(_:)), enabled: !running && !creating && !rawCopyInProgress)
+        add("Import Alfred Projects…", action: #selector(importProjects(_:)), enabled: !running && !creating && !rawCopyInProgress)
+        // Menu tracking is synchronous. Prevent auto-hide while it is open.
+        modalDepth += 1
+        defer { modalDepth -= 1 }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY - 5), in: sender)
+        hideAfterFocusLoss()
+    }
+
+    private var displayedRecord: RunRecord? { inspection ?? currentRecord }
+    private var canRun: Bool {
+        captured && target != nil && runner != nil && !running && !creating && !rawCopyInProgress && inspection == nil
+    }
+
+    private func updateActions() {
+        let warning = captured && inspection == nil ? Context.formatWarning(input.editor.string) : nil
+        runButton.title = warning == nil ? (currentRecord == nil ? "Run" : "Run Again") : "Run Anyway"
+        runButton.isEnabled = canRun
+        let hasResult = displayedRecord.map { !$0.status.active } ?? false
+        let canCopy = hasResult && runStore != nil && !running && !creating && !rawCopyInProgress
+        copyButton.title = showingCompact ? "Copy Compact & Close" : "Copy & Close"
+        copyButton.toolTip = showingCompact ? "Copy compact report and close (⌘⇧↩)" : "Copy report and close (⌘⇧↩)"
+        copyButton.isEnabled = canCopy && (!showingCompact || compactOutput?.runID == displayedRecord?.id)
+        historyButton.isEnabled = !running && !creating && !rawCopyInProgress && !records.isEmpty
+        chooseButton.isHidden = running || creating || inspection != nil || !chooseButton.isEnabled
+        createButton.isHidden = running || creating || inspection != nil || !createButton.isEnabled
+        outputMode.isHidden = !hasResult || !offersCompact || running
+        outputMode.isEnabled = canCopy
+        outputMode.setEnabled(canCopy && offersCompact, forSegment: 1)
+        stopButton.isHidden = !running
+        stopButton.isEnabled = running && activeRecord?.status != .cancelling
+        captureButton.isHidden = running
+        captureButton.isEnabled = !running && !creating && !rawCopyInProgress
+        moreButton.isHidden = running
+        moreButton.isEnabled = !running && !creating && !rawCopyInProgress
+        runButton.isHidden = running || inspection != nil
+        copyButton.isHidden = !hasResult || running
+        WorkspaceAppearance.tint(runButton, primary: !hasResult)
+        WorkspaceAppearance.tint(copyButton, primary: true)
+        WorkspaceAppearance.tint(stopButton, destructive: true)
+        output.headingGroup.isHidden = !outputMode.isHidden
+        let hint = inspection == nil ? (historyHint ?? currentRecord.map(lastRunDescription)) : nil
+        lastRunLabel.stringValue = hint ?? ""
+        lastRunLabel.toolTip = currentRecord.map { "\($0.startedAt.formatted(date: .abbreviated, time: .standard)) · \(hint ?? "")" } ?? hint
+        lastRunLabel.isHidden = hint == nil || running || creating
+        if let runStoreError, !running, captured, target != nil {
+            footer.stringValue = "Run storage unavailable: " + runStoreError
+        }
+        updateStatus()
+    }
+
+    @objc private func runCommand(_ sender: Any?) {
+        guard canRun, let runner, let expected = target, let window = workspace,
+              window.attachedSheet == nil else { return }
+        let script = input.editor.string
+        if let warning = Context.formatWarning(script) {
+            let token = revision
+            let alert = NSAlert()
+            alert.messageText = "Run this input anyway?"
+            alert.informativeText = warning + " Shell syntax and context will still be checked."
+            alert.addButton(withTitle: "Run Anyway")
+            alert.addButton(withTitle: "Cancel")
+            alert.beginSheetModal(for: window) { [weak self] response in
+                guard let self, response == .alertFirstButtonReturn, self.revision == token,
+                      self.canRun, self.target == expected, self.input.editor.string == script else { return }
+                self.beginRun(runner, script: script, expected: expected)
+            }
+        } else {
+            beginRun(runner, script: script, expected: expected)
+        }
+    }
+
+    private func beginRun(_ runner: ShellRunner, script: String, expected: Target) {
+        pending?.cancel()
+        revision += 1
+        clearResult()
+        running = true
+        launchTime = Date()
+        input.editor.isEditable = false
+        chooseButton.isEnabled = false
+        createButton.isEnabled = false
+        footer.stringValue = [lastHeaders?.project, expected.branch, expected.path].compactMap { $0 }.joined(separator: "  ·  ")
+        updateActions()
+        updateElapsedTimer()
+        runner.start(script: script, expected: expected, projects: projects, chosen: chosen)
+    }
+
+    @objc private func stopCommand(_ sender: Any?) {
+        guard running else { return }
+        stopButton.isEnabled = false
+        statusLabel.stringValue = "Stopping…"
+        runner?.stop()
+    }
+
+    private func handleRunEvent(_ event: ShellRunner.Event) {
+        switch event {
+        case .rejected(let reason):
+            running = false
+            activeRecord = nil
+            launchTime = nil
+            input.editor.isEditable = true
+            updateElapsedTimer()
+            refreshContext()
+            footer.stringValue = reason
+            footer.toolTip = reason
+            if workspace?.isVisible == true { presentError(ContextError(reason)) }
+        case .update(let record, let data, let truncated):
+            guard running else { return }
+            activeRecord = record
+            currentData = data
+            currentTruncated = truncated
+            if !record.status.active {
+                running = false
+                activeRecord = nil
+                launchTime = nil
+                currentRecord = record
+                records.removeAll { $0.id == record.id }
+                records.insert(record, at: 0)
+                input.editor.isEditable = true
+                rebuildHistory()
+                completionFocus = true
+                historyHint = lastRunDescription(record)
+                footer.stringValue = [record.project, record.target.branch, record.target.path, record.error]
+                    .compactMap { $0 }.joined(separator: "  ·  ")
+                footer.toolTip = footer.stringValue
+                refreshContext()
+                resetOutputMode()
+            }
+            if workspace?.isVisible == true { renderCurrentOutput() }
+            updateActions()
+            updateElapsedTimer()
+            if !running, workspace?.isVisible == true { focusCopyAction() }
+        }
+    }
+
+    private func focusCopyAction() {
+        guard let window = workspace else { return }
+        if !window.makeFirstResponder(copyButton) { window.makeFirstResponder(nil) }
+    }
+
+    private func clearResult() {
+        historyHint = nil
+        currentRecord = nil
+        resetOutputMode()
+        activeRecord = nil
+        currentData = Data()
+        currentTruncated = false
+        completionFocus = false
+        if workspace != nil { renderCurrentOutput() }
+    }
+
+    private func renderCurrentOutput() {
+        let text: NSMutableAttributedString
+        if showingCompact {
+            let content = compactOutput?.text ?? "Reading saved output…"
+            text = OutputAppearance.compact(content, fontSize: CGFloat(fontSize))
+        } else {
+            let data = inspection == nil ? currentData : inspectionData
+            let truncated = inspection == nil ? currentTruncated : inspectionTruncated
+            text = NSMutableAttributedString(attributedString: OutputAppearance.attributed(data, truncated: truncated, fontSize: CGFloat(fontSize)))
+        }
+        if !running, let error = displayedRecord?.error {
+            text.append(NSAttributedString(string: "\n[runner error] " + error, attributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular),
+                .foregroundColor: NSColor.systemOrange
+            ]))
+        }
+        output.display(text)
+    }
+
+    private func resetOutputMode() {
+        compactTask?.cancel()
+        compactTask = nil
+        compactOutput = nil
+        outputMode.selectedSegment = 0
+        let data = inspection == nil ? currentData : inspectionData
+        offersCompact = displayedRecord != nil && (data.count >= 4096 ||
+            data.lazy.filter { $0 == 10 || $0 == 13 }.prefix(40).count == 40)
+    }
+
+    @objc private func changeOutputMode(_ sender: NSSegmentedControl) {
+        guard let record = displayedRecord, let store = runStore else { return }
+        compactTask?.cancel()
+        compactTask = nil
+        updateActions()
+        renderCurrentOutput()
+        if !showingCompact {
+            output.editor.scrollToEndOfDocument(nil)
+            return
+        }
+        output.editor.scrollToBeginningOfDocument(nil)
+        guard compactOutput == nil else { return }
+        let file = store.logURL(record.id)
+        compactTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let result = Result { try CompactOutput(file: file, runID: record.id) }
+            guard let self else { return }
+            await MainActor.run {
+                guard !Task.isCancelled, self.showingCompact,
+                      self.displayedRecord?.id == record.id else { return }
+                self.compactTask = nil
+                switch result {
+                case .success(let compact): self.compactOutput = compact
+                case .failure(let error):
+                    self.outputMode.selectedSegment = 0
+                    self.presentError(error)
+                }
+                self.updateActions()
+                self.renderCurrentOutput()
+                if self.showingCompact { self.output.editor.scrollToBeginningOfDocument(nil) }
+            }
+        }
+    }
+
+    private func updateStatus() {
+        let color: NSColor
+        let symbol: String
+        if running {
+            let elapsed = Date().timeIntervalSince(activeRecord?.startedAt ?? launchTime ?? Date())
+            let state = activeRecord?.status == .cancelling ? "Stopping" :
+                (activeRecord?.status == .running ? "Running" : "Starting")
+            statusLabel.stringValue = state + " · " + durationLabel(elapsed)
+            color = .controlAccentColor
+            symbol = "clock"
+        } else if let record = displayedRecord {
+            let exit = record.exitCode.map { "Exit \($0)" } ?? "No exit status"
+            let duration = record.duration.map { durationLabel($0) } ?? "Unknown duration"
+            statusLabel.stringValue = record.status.rawValue.capitalized + " · " + exit + " · " + duration
+            switch record.status {
+            case .succeeded: color = .systemGreen; symbol = "checkmark.circle.fill"
+            case .failed: color = .systemRed; symbol = "xmark.circle.fill"
+            case .interrupted: color = .systemOrange; symbol = "exclamationmark.triangle.fill"
+            case .cancelled: color = .secondaryLabelColor; symbol = "stop.circle.fill"
+            default: color = .secondaryLabelColor; symbol = "clock"
+            }
+        } else {
+            statusLabel.stringValue = "Ready"
+            color = .secondaryLabelColor
+            symbol = "circle"
+        }
+        statusLabel.textColor = color
+        statusLabel.toolTip = statusLabel.stringValue
+        if statusSurface.statusColor != color {
+            statusSurface.statusColor = color
+            statusGlyph.contentTintColor = color
+        }
+        if !running || statusGlyph.image == nil { statusGlyph.image = WorkspaceAppearance.symbol(symbol, size: 12) }
+        statusGlyph.isHidden = running
+    }
+
+    private func durationLabel(_ duration: TimeInterval) -> String {
+        let seconds = max(0, Int(duration))
+        if seconds >= 60 { return String(format: "%d:%02d", seconds / 60, seconds % 60) }
+        return String(format: "%.1fs", max(0, duration))
+    }
+
+    private func updateElapsedTimer() {
+        let visible = running && workspace?.isVisible == true
+        spinner.isHidden = !visible
+        statusGlyph.isHidden = running
+        if visible {
+            spinner.startAnimation(nil)
+            if elapsedTimer == nil {
+                elapsedTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.updateStatus() }
+            }
+        } else {
+            spinner.stopAnimation(nil)
+            elapsedTimer?.invalidate()
+            elapsedTimer = nil
+        }
+    }
+
+    // MARK: - Immutable history and reports
+
+    private func lastRunDescription(_ record: RunRecord) -> String {
+        let date = record.finishedAt ?? record.startedAt
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        let relative = Date().timeIntervalSince(date) < 60 ? "just now" : formatter.localizedString(for: date, relativeTo: Date())
+        let exit = record.exitCode.map { "Exit \($0)" } ?? record.status.rawValue.capitalized
+        return "Last run \(relative) · \(exit)"
+    }
+
+    private func rebuildHistory() {
+        historyButton.title = inspection == nil ? "History" : "Saved Run"
+        historyButton.isEnabled = !running && !creating && !rawCopyInProgress && !records.isEmpty
+    }
+
+    @objc private func showHistory(_ sender: NSButton) {
+        guard !running, !creating, !rawCopyInProgress else { return }
+        completionFocus = false
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let current = NSMenuItem(title: "Current Input", action: #selector(selectHistory(_:)), keyEquivalent: "")
+        current.target = self
+        current.state = inspection == nil ? .on : .off
+        menu.addItem(current)
+        if !records.isEmpty { menu.addItem(.separator()) }
+        for record in records.prefix(100) {
+            let project = record.project ?? URL(fileURLWithPath: record.target.path).lastPathComponent
+            let date = record.startedAt.formatted(date: .abbreviated, time: .shortened)
+            let title = "\(project) · \(date) · \(record.status.rawValue.capitalized)"
+            let item = NSMenuItem(title: title, action: #selector(selectHistory(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = record.id.uuidString
+            item.state = inspection?.id == record.id ? .on : .off
+            item.toolTip = [record.target.path, record.target.branch].compactMap { $0 }.joined(separator: " · ")
+            menu.addItem(item)
+        }
+        modalDepth += 1
+        defer { modalDepth -= 1 }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY - 5), in: sender)
+        hideAfterFocusLoss()
+    }
+
+    @objc private func selectHistory(_ sender: NSMenuItem) {
+        guard !running, !creating, !rawCopyInProgress, let store = runStore else { rebuildHistory(); return }
+        guard let id = sender.representedObject as? String,
+              let record = records.first(where: { $0.id.uuidString == id }) else {
+            restoreDraft()
+            return
+        }
+        pending?.cancel()
+        revision += 1
+        if inspection == nil { savedDraft = input.editor.string }
+        setBusy(true)
+        completionFocus = false
+        contextQueue.async {
+            let loaded = Result { () -> (String, Data, Bool) in
+                let script = try store.script(record.id)
+                let data = try store.preview(record.id)
+                let size = (try FileManager.default.attributesOfItem(atPath: store.logURL(record.id).path)[.size] as? NSNumber)?.uint64Value ?? 0
+                return (script, data, size > UInt64(RunStore.previewLimit))
+            }
+            DispatchQueue.main.async {
+                switch loaded {
+                case .success(let (script, data, truncated)):
+                    self.inspection = record
+                    self.inspectionData = data
+                    self.inspectionTruncated = truncated
+                    self.rebuildHistory()
+                    self.input.editor.string = script
+                    self.highlightScript(script)
+                    self.setBusy(false)
+                    self.input.editor.isEditable = false
+                    self.footer.stringValue = ["Viewing saved run", record.project, record.target.branch, record.target.path, record.error]
+                        .compactMap { $0 }.joined(separator: "  ·  ")
+                    self.footer.toolTip = self.footer.stringValue
+                    self.resetOutputMode()
+                    self.renderCurrentOutput()
+                    self.updateActions()
+                case .failure(let error):
+                    self.setBusy(false)
+                    self.rebuildHistory()
+                    self.presentError(error)
+                }
+            }
+        }
+    }
+
+    private func restoreDraft() {
+        guard inspection != nil else { rebuildHistory(); return }
+        inspection = nil
+        inspectionData = Data()
+        inspectionTruncated = false
+        input.editor.string = savedDraft ?? ""
+        savedDraft = nil
+        input.editor.isEditable = true
+        completionFocus = currentRecord != nil
+        rebuildHistory()
+        resetOutputMode()
+        renderCurrentOutput()
+        refreshContext()
+        workspace?.makeFirstResponder(input.editor)
+    }
+
+    @objc private func copyAndClose(_ sender: Any?) {
+        guard copyButton.isEnabled, let record = displayedRecord, let store = runStore else { return }
+        let compact = showingCompact ? compactOutput : nil
+        guard !showingCompact || compact?.runID == record.id else { return }
+        let historical = inspection != nil
+        rawCopyInProgress = true
+        input.editor.isEditable = false
+        updateActions()
+        contextQueue.async {
+            let result = Result { try store.report(record, compact: compact) }
+            DispatchQueue.main.async {
+                self.rawCopyInProgress = false
+                self.input.editor.isEditable = self.inspection == nil
+                switch result {
+                case .success(let report):
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    guard pasteboard.setString(report, forType: .string) else {
+                        self.updateActions()
+                        self.presentError(ContextError("Cannot write report to clipboard."))
+                        return
+                    }
+                    if historical { self.restoreDraft() }
+                    else {
+                        self.pending?.cancel()
+                        self.revision += 1
+                        self.clearResult()
+                        self.captured = false
+                        self.input.editor.string = ""
+                        self.chosen = nil
+                        self.lastHeaders = nil
+                        self.target = nil
+                        self.chooseButton.isEnabled = false
+                        self.createButton.isEnabled = false
+                        self.footer.stringValue = "Capture a shell snippet to begin."
+                    }
+                    self.updateActions()
+                    self.dismiss()
+                case .failure(let error): self.updateActions(); self.presentError(error)
+                }
+            }
+        }
+    }
+
+    @objc private func copyRawOutput(_ sender: Any?) {
+        guard !running, !creating, !rawCopyInProgress, let record = displayedRecord, let store = runStore else { return }
+        rawCopyInProgress = true
+        updateActions()
+        contextQueue.async {
+            let result = Result { String(decoding: try store.rawOutput(record.id), as: UTF8.self) }
+            DispatchQueue.main.async {
+                self.rawCopyInProgress = false
+                self.updateActions()
+                switch result {
+                case .success(let text):
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    if !pasteboard.setString(text, forType: .string) {
+                        self.presentError(ContextError("Cannot copy raw output."))
+                    }
+                case .failure(let error): self.presentError(error)
+                }
+            }
+        }
+    }
+
+    @objc private func revealLog(_ sender: Any?) {
+        guard !running, !creating, let record = displayedRecord, let store = runStore else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([store.logURL(record.id)])
+    }
+
+    private func dismiss() {
+        guard workspace?.attachedSheet == nil, modalDepth == 0 else { return }
+        workspace?.orderOut(nil)
+        updateElapsedTimer()
+        if let previousApp, !previousApp.isTerminated {
+            previousApp.activate()
+        }
+        previousApp = nil
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool { dismiss(); return false }
+
+    func windowDidResignKey(_ notification: Notification) { hideAfterFocusLoss() }
+
+    func applicationDidResignActive(_ notification: Notification) { hideAfterFocusLoss() }
+
+    private func hideAfterFocusLoss() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.workspace, !window.isKeyWindow,
+                  window.attachedSheet == nil, self.modalDepth == 0, !self.creating else { return }
+            window.orderOut(nil)
+            self.updateElapsedTimer()
+        }
+    }
+
+    @objc private func showAbout(_ sender: Any?) {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let version = info["CFBundleShortVersionString"] as? String ?? "development"
+        let build = info["CFBundleVersion"] as? String ?? "unbundled"
+        let revision = info["ChatRunGitCommit"] as? String ?? "unknown"
+        let time = info["ChatRunBuiltAt"] as? String ?? "unknown"
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationName: appTitle,
+            .applicationVersion: version,
+            .version: build,
+            .credits: NSAttributedString(string: "Git: \(revision)\nBuilt: \(time)\nLocal clipboard-to-shell utility")
+        ])
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if running || creating || rawCopyInProgress {
+            if let workspace, workspace.isVisible { NSSound.beep() }
+            return .terminateCancel
+        }
+        return .terminateNow
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        compactTask?.cancel()
+        elapsedTimer?.invalidate()
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+    }
+
+    @objc private func quit(_ sender: Any?) {
+        if running {
+            showWorkspace()
+            presentError(ContextError("A command is running. Stop it or wait for completion before quitting."))
+        } else { NSApp.terminate(nil) }
+    }
+}
+
+let app = NSApplication.shared
+private let delegate = AppDelegate()
+app.delegate = delegate
+app.run()
