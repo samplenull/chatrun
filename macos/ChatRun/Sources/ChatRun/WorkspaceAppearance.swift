@@ -4,7 +4,7 @@ import QuartzCore
 /// Small AppKit surfaces; resolve dynamic colors when the effective appearance changes.
 final class WorkspaceSurface: NSView {
     enum Role { case pane, status }
-    #if MOTION_LAB
+    #if !BASELINE_WORKSPACE
     var trailingPane = false
     #endif
     private let role: Role
@@ -27,7 +27,7 @@ final class WorkspaceSurface: NSView {
             let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             switch role {
             case .pane:
-                #if MOTION_LAB
+                #if !BASELINE_WORKSPACE
                 layer?.maskedCorners = trailingPane ? [.layerMaxXMinYCorner, .layerMaxXMaxYCorner] :
                     [.layerMinXMinYCorner, .layerMinXMaxYCorner]
                 #endif
@@ -38,7 +38,7 @@ final class WorkspaceSurface: NSView {
                 layer?.backgroundColor = (dark
                     ? NSColor(srgbRed: 0.115, green: 0.124, blue: 0.14, alpha: 1)
                     : NSColor.textBackgroundColor).cgColor
-                #if MOTION_LAB
+                #if !BASELINE_WORKSPACE
                 if dark { layer?.backgroundColor = NSColor(srgbRed: 0.086, green: 0.129, blue: 0.173, alpha: 1).cgColor }
                 #endif
             case .status:
@@ -64,7 +64,7 @@ enum WorkspaceAppearance {
         button.imagePosition = .imageLeading
         button.setContentHuggingPriority(.required, for: .horizontal)
         button.setContentCompressionResistancePriority(.required, for: .horizontal)
-        #if compiler(>=6.2) && !MOTION_LAB
+        #if compiler(>=6.2) && BASELINE_WORKSPACE
         if #available(macOS 26.0, *) {
             button.bezelStyle = .glass
         }
@@ -75,13 +75,13 @@ enum WorkspaceAppearance {
 
     static func tint(_ button: NSButton, primary: Bool = false, destructive: Bool = false) {
         let color: NSColor? = destructive ? .systemRed : (primary ? .controlAccentColor : nil)
-        #if MOTION_LAB
+        #if !BASELINE_WORKSPACE
         // Keep a clear silhouette on the principal action even on hosts where
         // glass loses its backing. Never use keyEquivalent to style a button.
         let emphasized = primary || destructive
         if button.isBordered != emphasized { button.isBordered = emphasized }
         #endif
-        #if MOTION_LAB && compiler(>=6.2)
+        #if !BASELINE_WORKSPACE && compiler(>=6.2)
         if #available(macOS 26, *) {
             let prominence: NSTintProminence = emphasized ? .primary : .none
             if button.tintProminence != prominence { button.tintProminence = prominence }

@@ -2,6 +2,8 @@
 
 12 December 2026 · [Issue 5](https://github.com/samplenull/chatrun/issues/5) · [Original design review](WORKSPACE_DESIGN_REVIEW.md) · [Native acceptance checklist](NATIVE_MACOS_DEV.md#local-acceptance-checklist)
 
+> **Integration update:** The separate Motion application was a research prototype only. The effects are now part of ordinary ChatRun Dev and Stable builds. Use `bash scripts/install-app.sh --dev` or `--stable`; there is no third build mode. Light sweep is the default for new preferences; Aurora remains selectable. The original study below describes the historical prototype and its measurements. Existing Motion preferences and run history are not automatically migrated.
+
 **Try Aurora first.** Watch a narrow blue and mint wave follow new output while a separate light travels along the header. Then switch to Light sweep with the same input. My everyday choice is the sweep with the focus accent and outcome pulse. Aurora is the more expressive option. Keep it optional given its memory cost.
 
 ![Metal ribbon rendered on Midnight](motion/aurora.gif)

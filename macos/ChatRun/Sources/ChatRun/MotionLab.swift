@@ -1,4 +1,4 @@
-#if MOTION_LAB
+#if !BASELINE_WORKSPACE
 import AppKit
 import ChatRunCore
 
@@ -82,7 +82,7 @@ final class MotionLab: NSObject {
         self.status = status
         self.defaults = defaults
         enabled = defaults.object(forKey: "effects") as? Bool ?? true
-        batch = Batch(rawValue: defaults.string(forKey: "batch") ?? "") ?? .aurora
+        batch = Batch(rawValue: defaults.string(forKey: "batch") ?? "") ?? .sweep
         features = Set(Feature.allCases.filter { defaults.object(forKey: $0.rawValue) as? Bool ?? true })
         left = InkOverlay(above: input.enclosingScrollView!)
         right = InkOverlay(above: output.enclosingScrollView!)
@@ -168,8 +168,12 @@ final class MotionLab: NSObject {
             preview()
             return
         }
-        enabled = key != "off"
-        if let style = Batch(rawValue: key) { batch = style }
+        if key == "on" { enabled = true }
+        if key == "off" { enabled = false }
+        if let style = Batch(rawValue: key) {
+            batch = style
+            enabled = true
+        }
         if let feature = Feature(rawValue: key) {
             if !features.insert(feature).inserted { features.remove(feature) }
             defaults.set(features.contains(feature), forKey: key)

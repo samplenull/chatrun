@@ -10,7 +10,7 @@ enum SyntaxPalette {
                         green: CGFloat((hex >> 8) & 255) / 255,
                         blue: CGFloat(hex & 255) / 255, alpha: 1)
             }
-            #if MOTION_LAB
+            #if !BASELINE_WORKSPACE
             if dark {
                 switch kind {
                 case .comment: return rgb(0x8FA5BA)

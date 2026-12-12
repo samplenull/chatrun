@@ -34,7 +34,8 @@ including attempts by its own installer.
 - Dev capture shortcut: Control–Option–Command–R. Stable default:
   Option–Command–R. Three selectable shortcuts are available from the menu.
   Registration conflicts are reported. Capture reads the clipboard but never
-  executes it. Show Workspace resumes the current in-memory task.
+  executes it. Show Workspace resumes the current in-memory task. Click the
+  menu bar icon to show the workspace; right-click or Control-click for its menu.
 - The floating workspace hides when it loses key focus, except during its own
   sheets/context mutation. Escape or closing the window hides it without
   terminating an active command. Focus restoration is best effort.
@@ -69,8 +70,12 @@ including attempts by its own installer.
   TextKit lexical syntax coloring does not modify the script; complex
   heredocs and nested substitutions are not a full zsh grammar parse.
   The floating workspace uses an inset split editor, a compact title-area
-  action strip and native glass buttons on macOS 26+ (rounded fallback on
-  older SDKs). Run is emphasized for a fresh task; Stop replaces it while
+  action strip and native rounded primary buttons. Midnight is the dark editor
+  palette. The Effects menu offers Light sweep (default), Aurora (Metal-baked
+  artwork), Soft reveal, Phosphor and independent focus, caret, running and
+  outcome cues. Choices persist independently in Dev and Stable. Effects are
+  decorative, respect Reduce Motion and stop when hidden. See the
+  [motion study](WORKSPACE_MOTION.md) for experimental measurements and limitations. Run is emphasized for a fresh task; Stop replaces it while
   running; Copy & Close takes precedence after completion, alongside Run
   Again. Copy Raw and Full Log are in the More menu. History opens a native
   menu without consuming editor width. Context and the last-run hint are
@@ -141,7 +146,9 @@ secrets; review before sharing. No automatic clipboard overwrite or execution.
 4. Run a sleep command, hide/reopen during execution, capture again, Stop;
    check progress, real cancelled status and no unrelated processes killed.
 5. Run a harmless large-output command; check bounded preview, full raw log,
-   scrolling and ANSI coloring. Check Copy Raw and Full Log.
+   scrolling and ANSI coloring. Check Copy Raw and Full Log. Confirm that Run
+   Again starts tail-follow, scrolling up pauses it, and returning to the bottom
+   resumes it. Check Effects off/on, persistence after relaunch and Reduce Motion.
 6. Check both monitors, light/dark, font sizes, floating focus behavior,
    glass buttons and workspace layout on the installed macOS, idle CPU/wakeups and permission stability.
 7. Reinstall from Alfred/Terminal. Compare designated requirements locally:

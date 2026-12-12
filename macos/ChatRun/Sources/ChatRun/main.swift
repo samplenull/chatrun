@@ -69,7 +69,7 @@ private final class WorkspaceWindow: NSWindow {
 
 private final class Pane: NSViewController {
     private let scroll = NSTextView.scrollableTextView()
-    #if MOTION_LAB
+    #if !BASELINE_WORKSPACE
     weak var motion: MotionLab?
     var publishing = false
     #endif
@@ -96,7 +96,7 @@ private final class Pane: NSViewController {
 
     override func loadView() {
         let root = WorkspaceSurface(role: .pane)
-        #if MOTION_LAB
+        #if !BASELINE_WORKSPACE
         root.trailingPane = !editable
         #endif
         let title = NSTextField(labelWithString: heading)
@@ -146,7 +146,7 @@ private final class Pane: NSViewController {
         editor.drawsBackground = true
         editor.backgroundColor = NSColor(name: nil) { appearance in
             let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            #if MOTION_LAB
+            #if !BASELINE_WORKSPACE
             if dark { return NSColor(srgbRed: 0.063, green: 0.094, blue: 0.129, alpha: 1) }
             #endif
             return dark ? NSColor(srgbRed: 0.105, green: 0.115, blue: 0.13, alpha: 1) : .textBackgroundColor
@@ -262,7 +262,7 @@ private final class Pane: NSViewController {
             clip.scroll(to: origin)
             scroll.reflectScrolledClipView(clip)
         }
-        #if MOTION_LAB
+        #if !BASELINE_WORKSPACE
         if publishing && following && value.length != 0 {
             motion?.landed(delta: clip.bounds.origin.y - origin.y)
         }
@@ -350,21 +350,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var captured = false
     private var clipboardError: String?
     private var keyMonitor: Any?
-    #if MOTION_LAB
+    #if !BASELINE_WORKSPACE
     private var motion: MotionLab?
-    private var isDev: Bool { true }
-    private var appTitle: String { "ChatRun Motion" }
-    #else
+    #endif
     private var isDev: Bool { Bundle.main.bundleIdentifier == "com.samplenull.chatrun.dev" }
     private var appTitle: String { isDev ? "ChatRun Dev" : "ChatRun" }
-    #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         appearance = Appearance(rawValue: UserDefaults.standard.integer(forKey: "appearance")) ?? .system
-        #if MOTION_LAB
-        if UserDefaults.standard.object(forKey: "appearance") == nil { appearance = .dark }
-        #endif
         NSApp.appearance = appearance.value
         let savedSize = UserDefaults.standard.integer(forKey: "editorFontSize")
         if fontSizes.contains(savedSize) { fontSize = savedSize }
@@ -417,9 +411,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             }
             return event
         }
-        #if MOTION_LAB
-        loadSample()
-        #endif
         rebuildMenu()
         if result != noErr {
             reportHotKeyFailure(preferred, status: result)
@@ -435,7 +426,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         menu.addItem(item("Capture Clipboard", #selector(capture(_:))))
         menu.addItem(item("Show Workspace", #selector(resume(_:))))
-        #if MOTION_LAB
+        #if !BASELINE_WORKSPACE
         menu.addItem(.separator())
         #endif
         menu.addItem(item("Import Alfred Projects…", #selector(importProjects(_:))))
@@ -451,7 +442,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             manage.submenu = aliases
             menu.addItem(manage)
         }
-        #if MOTION_LAB
+        #if !BASELINE_WORKSPACE
         menu.addItem(.separator())
         #endif
         let shortcuts = NSMenuItem(title: "Global Shortcut", action: nil, keyEquivalent: "")
@@ -652,7 +643,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if window.frame.width < window.minSize.width || window.frame.height < window.minSize.height {
             window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: max(window.frame.width, window.minSize.width), height: max(window.frame.height, window.minSize.height))), display: false)
         }
-        #if MOTION_LAB
+        #if !BASELINE_WORKSPACE
         let lab = MotionLab(input: input.editor, output: output.editor, status: statusSurface)
         motion = lab
         output.motion = lab
@@ -697,14 +688,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         populate(NSPasteboard.general.string(forType: .string))
     }
 
-    #if MOTION_LAB
+    #if !BASELINE_WORKSPACE
     private func loadSample() {
         guard !running, !creating, inspection == nil, !rawCopyInProgress, input.editor.string.isEmpty else { return }
         populate(MotionLab.sample)
     }
 
     @objc private func showMotion(_ sender: NSButton) {
-        guard let menu = motion?.menu(sampleAllowed: !running && !creating && inspection == nil &&
+        guard let menu = motion?.menu(sampleAllowed: isDev && !running && !creating && inspection == nil &&
             !rawCopyInProgress && input.editor.string.isEmpty) else { return }
         modalDepth += 1
         defer { modalDepth -= 1 }
@@ -1125,7 +1116,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let title = NSTextField(labelWithString: "ChatRun")
         title.font = .systemFont(ofSize: 17, weight: .semibold)
         title.setContentCompressionResistancePriority(.required, for: .horizontal)
-        #if MOTION_LAB
+        #if !BASELINE_WORKSPACE
         title.font = .systemFont(ofSize: 15, weight: .semibold)
         #endif
         let brand = NSStackView(views: [title])
@@ -1135,18 +1126,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if isDev {
             let tag = NSTextField(labelWithString: "DEV")
             tag.font = .monospacedSystemFont(ofSize: 10, weight: .semibold)
-            #if MOTION_LAB
-            tag.stringValue = "MOTION"
             tag.textColor = .systemOrange
-            #else
-            tag.textColor = .secondaryLabelColor
-            #endif
             brand.addArrangedSubview(tag)
         }
         let space = NSView()
         space.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let actions = NSStackView(views: [captureButton, moreButton, runButton, copyButton, stopButton])
-        #if MOTION_LAB
+        #if !BASELINE_WORKSPACE
         let effects = NSButton(title: "Effects", target: self, action: #selector(showMotion(_:)))
         effects.image = WorkspaceAppearance.symbol("sparkles")
         effects.imagePosition = .imageLeading
@@ -1290,7 +1276,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             if workspace?.isVisible == true { presentError(ContextError(reason)) }
         case .update(let record, let data, let truncated):
             guard running else { return }
-            #if MOTION_LAB
+            #if !BASELINE_WORKSPACE
             let newBatch = record.status == .running && (motion?.wantsBatch == true) && data != currentData
             #endif
             activeRecord = record
@@ -1314,17 +1300,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 resetOutputMode()
             }
             output.streaming = true
-            #if MOTION_LAB
+            #if !BASELINE_WORKSPACE
             output.publishing = newBatch
             #endif
             if workspace?.isVisible == true { renderCurrentOutput() }
             output.streaming = false
-            #if MOTION_LAB
+            #if !BASELINE_WORKSPACE
             output.publishing = false
             #endif
             updateActions()
             updateElapsedTimer()
-            #if MOTION_LAB
+            #if !BASELINE_WORKSPACE
             if !running { motion?.finish(record.status) }
             #endif
             if !running, workspace?.isVisible == true { focusCopyAction() }
@@ -1435,7 +1421,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             color = .secondaryLabelColor
             symbol = "circle"
         }
-        #if MOTION_LAB
+        #if !BASELINE_WORKSPACE
         if !running, displayedRecord != nil {
             let value = statusLabel.stringValue as NSString
             let ink = NSMutableAttributedString(string: statusLabel.stringValue, attributes: [
@@ -1458,7 +1444,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             statusSurface.statusColor = color
             statusGlyph.contentTintColor = color
         }
-        #if MOTION_LAB
+        #if !BASELINE_WORKSPACE
         let spin = running && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if !spin { statusGlyph.image = WorkspaceAppearance.symbol(symbol, size: 12) }
         statusGlyph.isHidden = spin
@@ -1475,14 +1461,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func updateElapsedTimer() {
-        #if MOTION_LAB
+        #if !BASELINE_WORKSPACE
         let showing = workspace?.isVisible == true && workspace?.occlusionState.contains(.visible) == true
         motion?.sync(visible: showing, running: running)
         let visible = running && showing
         #else
         let visible = running && workspace?.isVisible == true
         #endif
-        #if MOTION_LAB
+        #if !BASELINE_WORKSPACE
         let spin = visible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         spinner.isHidden = !spin
         statusGlyph.isHidden = spin
@@ -1729,7 +1715,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     func applicationWillTerminate(_ notification: Notification) {
         compactTask?.cancel()
         elapsedTimer?.invalidate()
-        #if MOTION_LAB
+        #if !BASELINE_WORKSPACE
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         #endif
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }

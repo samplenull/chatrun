@@ -23,10 +23,10 @@ export MOTION_DIR="$work"
 export SERVER_PID="$(pgrep -x WindowServer | head -1 || true)"
 for kind in base motion; do
     if [[ $kind == base ]]; then
-        swift build --package-path "$work" -c release
+        swift build --package-path "$work" -c release -Xswiftc -DBASELINE_WORKSPACE
         modes=(base)
     else
-        swift build --package-path "$work" -c release -Xswiftc -DMOTION_LAB
+        swift build --package-path "$work" -c release
         modes=(off sweep aurora)
     fi
     binary="$(swift build --package-path "$work" -c release --show-bin-path)/ChatRun"

@@ -27,4 +27,4 @@ for frame in flight.images {
 }
 precondition(CGImageDestinationFinalize(gif))
 SWIFT
-} | swift -D MOTION_LAB - "${1:-/tmp/chatrun-ribbon.gif}"
+} | swift - "${1:-/tmp/chatrun-ribbon.gif}"

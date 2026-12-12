@@ -9,10 +9,9 @@ LAUNCH=1
 for option in "$@"; do
   case "$option" in
     --dev) MODE=--dev; NAME=ChatRunDev; ID=com.samplenull.chatrun.dev ;;
-    --motion) MODE=--motion; NAME=ChatRunMotion; ID=com.samplenull.chatrun.motion ;;
     --stable) MODE=--stable; NAME=ChatRun; ID=com.samplenull.chatrun ;;
     --no-launch) LAUNCH=0 ;;
-    -h|--help) echo "Usage: bash scripts/install-app.sh [--dev|--stable|--motion] [--no-launch]"; exit 0 ;;
+    -h|--help) echo "Usage: bash scripts/install-app.sh [--dev|--stable] [--no-launch]"; exit 0 ;;
     *) echo "Unknown install option: $option" >&2; exit 2 ;;
   esac
 done

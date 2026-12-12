@@ -191,7 +191,7 @@ private extension AppDelegate {
                 try await pause(20)
             }
             p.resources(fixture, usage, p.start)
-            #if MOTION_LAB
+            #if !BASELINE_WORKSPACE
             if fixture == "stream", ProcessInfo.processInfo.environment["FORCE_VISIBLE"] == "1",
                !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 precondition((motion!.batches > 0) == motion!.enabled)
@@ -205,7 +205,7 @@ private extension AppDelegate {
                 p.report("submission", p.submission)
                 p.report("frameIntervals", p.frames)
                 if !p.frames.isEmpty { print(p.mode, "intervalsOver25ms", p.frames.filter { $0 > 25 }.count) }
-                #if MOTION_LAB
+                #if !BASELINE_WORKSPACE
                 print(p.mode, "bursts", motion!.batches, "GPU bake ms", motion!.flight?.gpuMS ?? -1,
                       "style", motion!.batch.rawValue, "enabled", motion!.enabled)
                 if let frames = motion!.flight?.images, p.iteration == "1" {
@@ -293,7 +293,7 @@ private extension AppDelegate {
             try await pause(2000)
             p.resources(hidden ? "hiddenIdle" : "idle", before, t)
         }
-        #if MOTION_LAB
+        #if !BASELINE_WORKSPACE
         // Exercise every menu path with no shell or fake execution state.
         showWorkspace()
         if let lab = motion {
