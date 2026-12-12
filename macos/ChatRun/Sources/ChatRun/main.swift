@@ -436,13 +436,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             let selected = chosen
             let work = DispatchWorkItem { [weak self] in
                 let result = Result { try Context.resolve(headers, projects: registry, chosen: selected) }
+                let syntax = Result { try Context.validateScript(script) }
                 DispatchQueue.main.async {
                     guard let self, self.revision == token, !self.creating else { return }
                     switch result {
                     case .success(let resolved):
-                        self.target = resolved
                         let label = [headers.project, resolved.path, resolved.branch].compactMap { $0 }.joined(separator: "  ·  ")
-                        self.footer.stringValue = [Context.formatWarning(script), label].compactMap { $0 }.joined(separator: "  ·  ")
+                        switch syntax {
+                        case .success:
+                            self.target = resolved
+                            self.footer.stringValue = [Context.formatWarning(script), label].compactMap { $0 }.joined(separator: "  ·  ")
+                        case .failure(let error):
+                            self.footer.stringValue = label + "  ·  " + error.localizedDescription
+                        }
                         self.footer.toolTip = self.footer.stringValue
                     case .failure(let error):
                         self.footer.stringValue = error.localizedDescription
