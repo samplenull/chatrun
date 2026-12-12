@@ -350,6 +350,10 @@ class RunnerTests(unittest.TestCase):
     def test_running_status_ticks_without_reloading_output(self):
         started = self.start("sleep 2")
         ident = started["variables"]["view_run"]
+        deadline = time.monotonic() + 5
+        while runner.metadata(runner.run_dir(ident))["status"] == "starting":
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.02)
         with runner.locked() as state:
             first = runner.run_ui(state, ident)
             old = json.loads(first["variables"]["signature"])
