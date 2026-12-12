@@ -78,10 +78,17 @@ public final class ShellRunner {
                     try Context.revalidate(resolved)
                     guard !request.isCancelled else { self.finish(run, code: nil, status: .cancelled); return }
                     // The login shell should still use the user's configured zsh startup files.
-                    let environment = ProcessInfo.processInfo.environment.filter {
+                    var environment = ProcessInfo.processInfo.environment.filter {
                         !$0.key.hasPrefix("GIT_") && !$0.key.hasPrefix("alfred_")
-                    }.map { "\($0.key)=\($0.value)" }
-                    var env: [UnsafeMutablePointer<CChar>?] = environment.map { strdup($0) }
+                    }
+                    // Stream Darwin stdio output promptly when stdout is a pipe.
+                    // Preserve an explicit inherited setting.
+                    if environment["NSUnbufferedIO"] == nil {
+                        environment["NSUnbufferedIO"] = "YES"
+                    }
+                    var env: [UnsafeMutablePointer<CChar>?] = environment.map {
+                        strdup("\($0.key)=\($0.value)")
+                    }
                     defer { for pointer in env { free(pointer) } }
                     guard !env.contains(where: { $0 == nil }) else { throw ContextError("Cannot allocate child environment.") }
                     env.append(nil)
