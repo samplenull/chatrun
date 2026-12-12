@@ -192,6 +192,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var revision = 0
     private var creating = false
     private var appearance: Appearance = .system
+    private let fontSizes = [12, 13, 14, 15, 16, 18, 20, 22]
+    private var fontSize = 15
     private var store: ProjectStore {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return ProjectStore(directory: base.appendingPathComponent(appTitle, isDirectory: true))
@@ -206,13 +208,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         NSApp.setActivationPolicy(.accessory)
         appearance = Appearance(rawValue: UserDefaults.standard.integer(forKey: "appearance")) ?? .system
         NSApp.appearance = appearance.value
+        let savedSize = UserDefaults.standard.integer(forKey: "editorFontSize")
+        if fontSizes.contains(savedSize) { fontSize = savedSize }
         do { projects = try store.load() } catch { registryError = error.localizedDescription }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "terminal", accessibilityDescription: appTitle)
-        if isDev {
-            statusItem.button?.imagePosition = .imageLeft
-            statusItem.button?.title = " DEV"
-        }
+        statusItem.button?.image = StatusGlyph.image(dev: isDev)
+        statusItem.button?.toolTip = appTitle
+        statusItem.button?.setAccessibilityLabel(appTitle)
         hotKey.onCapture = { [weak self] in self?.capture(nil) }
         let saved = UserDefaults.standard.object(forKey: "shortcut") as? Int
         let preferred = saved.flatMap(Shortcut.init(rawValue:)) ?? (isDev ? .controlOptionCommandR : .optionCommandR)
@@ -258,6 +260,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         appearanceItem.submenu = appearances
         menu.addItem(appearanceItem)
+        let fontItem = NSMenuItem(title: "Editor Font Size", action: nil, keyEquivalent: "")
+        let sizes = NSMenu()
+        for size in fontSizes {
+            let option = item("\(size) pt", #selector(changeFontSize(_:)))
+            option.tag = size
+            option.state = fontSize == size ? .on : .off
+            sizes.addItem(option)
+        }
+        fontItem.submenu = sizes
+        menu.addItem(fontItem)
         if shortcut == nil {
             let message = NSMenuItem(title: "Shortcut unavailable", action: nil, keyEquivalent: "")
             message.isEnabled = false
@@ -269,11 +281,27 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         statusItem.menu = menu
     }
 
+    @objc private func changeFontSize(_ sender: NSMenuItem) {
+        guard fontSizes.contains(sender.tag) else { return }
+        fontSize = sender.tag
+        UserDefaults.standard.set(fontSize, forKey: "editorFontSize")
+        applyFontSize()
+        rebuildMenu()
+    }
+
+    private func applyFontSize() {
+        for pane in [input, output] {
+            pane.editor.font = .monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular)
+        }
+        if captured { highlightScript(input.editor.string) }
+    }
+
     @objc private func changeAppearance(_ sender: NSMenuItem) {
         guard let choice = Appearance(rawValue: sender.tag) else { return }
         appearance = choice
         UserDefaults.standard.set(choice.rawValue, forKey: "appearance")
         NSApp.appearance = choice.value
+        if captured { highlightScript(input.editor.string) }
         rebuildMenu()
     }
 
@@ -359,6 +387,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         window.contentViewController = controller
         window.setFrameAutosaveName("WorkspaceWindow")
         input.editor.delegate = self
+        applyFontSize()
         return window
     }
 
@@ -415,7 +444,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         createButton.isEnabled = false
         guard captured, !creating else { return }
         let script = input.editor.string
-        highlightHeaders(script)
+        highlightScript(script)
         if let clipboardError { footer.stringValue = clipboardError; return }
         guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             footer.stringValue = "Input is empty."; return
@@ -463,21 +492,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     // Temporary attributes leave the literal script, selection and undo history intact.
-    private func highlightHeaders(_ script: String) {
+    private func highlightScript(_ script: String) {
         guard let layout = input.editor.layoutManager else { return }
         let whole = NSRange(location: 0, length: (script as NSString).length)
+        guard whole.length > 0 else { return }
         layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: whole)
-        let source = script as NSString
-        var location = 0
-        while location < source.length {
-            let lineRange = source.lineRange(for: NSRange(location: location, length: 0))
-            let line = source.substring(with: lineRange).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !line.isEmpty {
-                guard line.hasPrefix("#") else { break }
-                layout.addTemporaryAttribute(.foregroundColor, value: NSColor.secondaryLabelColor,
-                                             forCharacterRange: lineRange)
-            }
-            location = NSMaxRange(lineRange)
+        for token in ShellHighlight.tokens(in: script) {
+            layout.addTemporaryAttribute(.foregroundColor, value: SyntaxPalette.color(token.kind),
+                                         forCharacterRange: token.range)
         }
     }
 
