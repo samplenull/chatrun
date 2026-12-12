@@ -1,6 +1,5 @@
 import AppKit
 import Carbon
-import SwiftUI
 import ChatRunCore
 
 private enum Shortcut: Int, CaseIterable {
@@ -68,24 +67,11 @@ private final class WorkspaceWindow: NSWindow {
     override func cancelOperation(_ sender: Any?) { onDismiss?() }
 }
 
-private struct PaneHeading: View {
-    let title: String
-    let detail: String
-    var body: some View {
-        HStack {
-            Text(title).font(.headline)
-            Spacer()
-            Text(detail).font(.caption).foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 36)
-        .frame(maxWidth: .infinity)
-    }
-}
-
 private final class Pane: NSViewController {
     private let scroll = NSTextView.scrollableTextView()
     let headerActions = NSStackView()
+    let headingGroup = NSStackView()
+    private let emptyLabel = NSTextField(labelWithString: "Output will appear here")
     var editor: NSTextView { scroll.documentView as! NSTextView }
     let heading: String
     let detail: String
@@ -100,20 +86,33 @@ private final class Pane: NSViewController {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     override func loadView() {
-        let root = NSView()
+        let root = WorkspaceSurface(role: .pane)
         let title = NSTextField(labelWithString: heading)
         title.font = .systemFont(ofSize: 13, weight: .semibold)
         title.setContentHuggingPriority(.required, for: .horizontal)
+        let glyph = NSImageView()
+        glyph.image = WorkspaceAppearance.symbol(editable ? "terminal" : "text.alignleft", size: 13)
+        glyph.contentTintColor = .secondaryLabelColor
+        glyph.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            glyph.widthAnchor.constraint(equalToConstant: 16),
+            glyph.heightAnchor.constraint(equalToConstant: 16)
+        ])
+        headingGroup.orientation = .horizontal
+        headingGroup.alignment = .centerY
+        headingGroup.spacing = 7
+        headingGroup.addArrangedSubview(glyph)
+        headingGroup.addArrangedSubview(title)
+        headingGroup.setContentHuggingPriority(.required, for: .horizontal)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         headerActions.orientation = .horizontal
         headerActions.alignment = .centerY
-        headerActions.spacing = 7
-        headerActions.setContentHuggingPriority(.required, for: .horizontal)
-        let header = NSStackView(views: [title, spacer, headerActions])
+        headerActions.spacing = 8
+        let header = NSStackView(views: [headingGroup, spacer, headerActions])
         header.orientation = .horizontal
         header.alignment = .centerY
-        header.spacing = 8
+        header.spacing = 6
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
@@ -124,7 +123,7 @@ private final class Pane: NSViewController {
         editor.isHorizontallyResizable = false
         editor.autoresizingMask = [.width]
         editor.textContainer?.widthTracksTextView = true
-        editor.textContainerInset = NSSize(width: 14, height: 12)
+        editor.textContainerInset = NSSize(width: 14, height: 14)
         editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         editor.textColor = .labelColor
         editor.insertionPointColor = .labelColor
@@ -146,32 +145,44 @@ private final class Pane: NSViewController {
         editor.isGrammarCheckingEnabled = false
         editor.isAutomaticTextCompletionEnabled = false
         editor.allowsUndo = editable
-        let surface = NSVisualEffectView()
-        surface.material = .contentBackground
-        surface.blendingMode = .withinWindow
-        surface.state = .followsWindowActiveState
-        for child in [header as NSView, surface, scroll] {
+        // The border and editor surface are opaque; only the outer window uses material.
+        for child in [header as NSView, scroll] {
             child.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(child)
         }
+        let divider = NSBox()
+        divider.boxType = .separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(divider)
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: root.topAnchor),
-            header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            header.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-            header.heightAnchor.constraint(equalToConstant: 36),
-            surface.topAnchor.constraint(equalTo: header.bottomAnchor),
-            surface.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            surface.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            surface.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            scroll.topAnchor.constraint(equalTo: surface.topAnchor),
-            scroll.leadingAnchor.constraint(equalTo: surface.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: surface.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: surface.bottomAnchor)
+            header.topAnchor.constraint(equalTo: root.topAnchor, constant: 1),
+            header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 13),
+            header.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -13),
+            header.heightAnchor.constraint(equalToConstant: 43),
+            divider.topAnchor.constraint(equalTo: header.bottomAnchor),
+            divider.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 1),
+            divider.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -1),
+            divider.heightAnchor.constraint(equalToConstant: 1),
+            scroll.topAnchor.constraint(equalTo: divider.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 1),
+            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -1),
+            scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -1)
         ])
+        if !editable {
+            emptyLabel.font = .systemFont(ofSize: 13)
+            emptyLabel.textColor = .tertiaryLabelColor
+            emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(emptyLabel)
+            NSLayoutConstraint.activate([
+                emptyLabel.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+                emptyLabel.centerYAnchor.constraint(equalTo: scroll.centerYAnchor)
+            ])
+        }
         view = root
     }
 
     func display(_ value: NSAttributedString) {
+        emptyLabel.isHidden = value.length != 0
         guard let storage = editor.textStorage else { return }
         let clip = scroll.contentView
         let origin = clip.bounds.origin
@@ -206,7 +217,7 @@ private enum Appearance: Int, CaseIterable {
     }
 }
 
-private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate, NSToolbarDelegate {
+private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate {
     private let hotKey = HotKey()
     private var shortcut: Shortcut?
     private var statusItem: NSStatusItem!
@@ -217,6 +228,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let runButton = NSButton(title: "Run", target: nil, action: nil)
     private let copyButton = NSButton(title: "Copy & Close", target: nil, action: nil)
     private let stopButton = NSButton(title: "Stop", target: nil, action: nil)
+    private let captureButton = NSButton(title: "", target: nil, action: nil)
+    private let moreButton = NSButton(title: "", target: nil, action: nil)
+    private let statusSurface = WorkspaceSurface(role: .status)
+    private let statusGlyph = NSImageView()
+    private let lastRunLabel = NSTextField(labelWithString: "")
+    private let contextGlyph = NSImageView()
     private let historyPicker = NSPopUpButton(frame: .zero, pullsDown: false)
     private let statusLabel = NSTextField(labelWithString: "Ready")
     private let outputMode = NSSegmentedControl(labels: ["Output", "Highlights"], trackingMode: .selectOne, target: nil, action: nil)
@@ -246,11 +263,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var modalDepth = 0
     private var rawCopyInProgress = false
     private var historyHint: String?
-    private let runID = NSToolbarItem.Identifier("run")
-    private let copyID = NSToolbarItem.Identifier("copy")
-    private let captureID = NSToolbarItem.Identifier("capture")
-    private let rawID = NSToolbarItem.Identifier("raw")
-    private let logID = NSToolbarItem.Identifier("log")
     private let footer = NSTextField(labelWithString: "Capture a shell snippet to begin.")
     private let chooseButton = NSButton(title: "Choose Folder…", target: nil, action: nil)
     private let createButton = NSButton(title: "Create Worktree…", target: nil, action: nil)
@@ -447,17 +459,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func makeWindow() -> WorkspaceWindow {
-        let window = WorkspaceWindow(contentRect: NSRect(x: 0, y: 0, width: 880, height: 500),
-                                     styleMask: [.titled, .closable, .resizable, .miniaturizable],
+        let window = WorkspaceWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 550),
+                                     styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
                                      backing: .buffered, defer: false)
         window.title = appTitle
-        window.minSize = NSSize(width: 640, height: 330)
+        window.minSize = NSSize(width: 800, height: 380)
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.onDismiss = { [weak self] in self?.dismiss() }
         window.animationBehavior = .utilityWindow
         window.level = .floating
-        window.toolbarStyle = .unified
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         let split = NSSplitViewController()
         split.splitView.isVertical = true
@@ -465,25 +480,18 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         split.splitView.autosaveName = "WorkspaceSplit"
         for pane in [input, output] {
             let item = NSSplitViewItem(viewController: pane)
-            item.minimumThickness = 240
+            item.minimumThickness = 300
             item.canCollapse = false
             split.addSplitViewItem(item)
         }
         configureExecutionControls()
         input.headerActions.addArrangedSubview(historyPicker)
         output.headerActions.addArrangedSubview(outputMode)
-        output.headerActions.addArrangedSubview(spinner)
-        output.headerActions.addArrangedSubview(statusLabel)
-        output.headerActions.addArrangedSubview(stopButton)
-        let toolbar = NSToolbar(identifier: "ChatRunWorkspace")
-        toolbar.delegate = self
-        toolbar.displayMode = .iconAndLabel
-        toolbar.allowsUserCustomization = false
-        toolbar.autosavesConfiguration = false
-        window.toolbar = toolbar
+        output.headerActions.addArrangedSubview(statusSurface)
+        let header = makeWorkspaceHeader()
         let controller = NSViewController()
         let background = NSVisualEffectView()
-        background.material = .windowBackground
+        background.material = .hudWindow
         background.blendingMode = .behindWindow
         background.state = .followsWindowActiveState
         controller.view = background
@@ -496,6 +504,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         footer.lineBreakMode = .byTruncatingMiddle
         footer.setAccessibilityLabel("Input context and validation")
         background.addSubview(splitContent)
+        header.translatesAutoresizingMaskIntoConstraints = false
+        background.addSubview(header)
         chooseButton.target = self
         chooseButton.action = #selector(chooseFolder(_:))
         createButton.target = self
@@ -507,23 +517,45 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             button.setContentHuggingPriority(.required, for: .horizontal)
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
-        let bar = NSStackView(views: [footer, chooseButton, createButton])
+        contextGlyph.image = WorkspaceAppearance.symbol("folder", size: 12)
+        contextGlyph.contentTintColor = .secondaryLabelColor
+        contextGlyph.translatesAutoresizingMaskIntoConstraints = false
+        contextGlyph.widthAnchor.constraint(equalToConstant: 15).isActive = true
+        contextGlyph.heightAnchor.constraint(equalToConstant: 15).isActive = true
+        footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        lastRunLabel.font = .systemFont(ofSize: 11)
+        lastRunLabel.textColor = .tertiaryLabelColor
+        lastRunLabel.lineBreakMode = .byTruncatingTail
+        lastRunLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let space = NSView()
+        space.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let bar = NSStackView(views: [contextGlyph, footer, chooseButton, createButton, space, lastRunLabel])
         bar.orientation = .horizontal
         bar.alignment = .centerY
-        bar.spacing = 8
+        bar.spacing = 7
         bar.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(bar)
         NSLayoutConstraint.activate([
-            splitContent.topAnchor.constraint(equalTo: background.topAnchor),
-            splitContent.leadingAnchor.constraint(equalTo: background.leadingAnchor),
-            splitContent.trailingAnchor.constraint(equalTo: background.trailingAnchor),
-            splitContent.bottomAnchor.constraint(equalTo: bar.topAnchor, constant: -8),
-            bar.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
-            bar.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -14),
-            bar.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -10)
+            header.topAnchor.constraint(equalTo: background.topAnchor, constant: 7),
+            header.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 84),
+            header.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -16),
+            header.heightAnchor.constraint(equalToConstant: 38),
+            splitContent.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 9),
+            splitContent.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
+            splitContent.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -14),
+            splitContent.bottomAnchor.constraint(equalTo: bar.topAnchor, constant: -10),
+            bar.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 16),
+            bar.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -16),
+            bar.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -12),
+            bar.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
+            lastRunLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 290)
         ])
         window.contentViewController = controller
         window.setFrameAutosaveName("WorkspaceWindow")
+        // Old persisted frames may be narrower than the new content minimum.
+        if window.frame.width < window.minSize.width || window.frame.height < window.minSize.height {
+            window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: max(window.frame.width, window.minSize.width), height: max(window.frame.height, window.minSize.height))), display: false)
+        }
         input.editor.delegate = self
         applyFontSize()
         rebuildHistory()
@@ -635,7 +667,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                             if let previous = self.records.first(where: { !$0.status.active && $0.fingerprint == fingerprint }) {
                                 self.historyHint = self.lastRunDescription(previous)
                             }
-                            self.footer.stringValue = [Context.formatWarning(script), label, self.historyHint].compactMap { $0 }.joined(separator: "  ·  ")
+                            self.footer.stringValue = [Context.formatWarning(script), label].compactMap { $0 }.joined(separator: "  ·  ")
                         case .failure(let error):
                             self.footer.stringValue = label + "  ·  " + error.localizedDescription
                         }
@@ -898,12 +930,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         ] {
             button.target = self
             button.action = selector
-            button.bezelStyle = .rounded
-            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-            button.imagePosition = .imageLeading
+            button.image = WorkspaceAppearance.symbol(symbol)
             button.toolTip = help
-            button.sizeToFit()
+            WorkspaceAppearance.action(button, destructive: button === stopButton)
         }
+        WorkspaceAppearance.subtle(captureButton, symbol: "clipboard", help: "Capture Clipboard")
+        captureButton.target = self
+        captureButton.action = #selector(capture(_:))
+        WorkspaceAppearance.subtle(moreButton, symbol: "ellipsis", help: "More actions")
+        moreButton.target = self
+        moreButton.action = #selector(showWorkspaceActions(_:))
         outputMode.controlSize = .small
         outputMode.selectedSegment = 0
         outputMode.target = self
@@ -911,9 +947,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         outputMode.isHidden = !analyzeLongOutput
         outputMode.setEnabled(false, forSegment: 1)
         outputMode.setAccessibilityLabel("Output or extracted log highlights")
-        stopButton.controlSize = .small
-        stopButton.contentTintColor = .systemRed
         stopButton.isHidden = true
+        copyButton.isHidden = true
         statusLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.textColor = .secondaryLabelColor
@@ -922,54 +957,84 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         spinner.controlSize = .small
         spinner.isDisplayedWhenStopped = false
         spinner.translatesAutoresizingMaskIntoConstraints = false
+        statusGlyph.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            spinner.widthAnchor.constraint(equalToConstant: 16),
-            spinner.heightAnchor.constraint(equalToConstant: 16)
+            spinner.widthAnchor.constraint(equalToConstant: 14),
+            spinner.heightAnchor.constraint(equalToConstant: 14),
+            statusGlyph.widthAnchor.constraint(equalToConstant: 13),
+            statusGlyph.heightAnchor.constraint(equalToConstant: 13)
         ])
         spinner.isHidden = true
+        let statusRow = NSStackView(views: [statusGlyph, spinner, statusLabel])
+        statusRow.orientation = .horizontal
+        statusRow.alignment = .centerY
+        statusRow.spacing = 5
+        statusRow.translatesAutoresizingMaskIntoConstraints = false
+        statusSurface.addSubview(statusRow)
+        NSLayoutConstraint.activate([
+            statusRow.leadingAnchor.constraint(equalTo: statusSurface.leadingAnchor, constant: 8),
+            statusRow.trailingAnchor.constraint(equalTo: statusSurface.trailingAnchor, constant: -8),
+            statusRow.topAnchor.constraint(equalTo: statusSurface.topAnchor, constant: 5),
+            statusRow.bottomAnchor.constraint(equalTo: statusSurface.bottomAnchor, constant: -5)
+        ])
         historyPicker.controlSize = .small
+        historyPicker.bezelStyle = .rounded
         historyPicker.translatesAutoresizingMaskIntoConstraints = false
-        historyPicker.widthAnchor.constraint(lessThanOrEqualToConstant: 190).isActive = true
+        historyPicker.widthAnchor.constraint(lessThanOrEqualToConstant: 172).isActive = true
         historyPicker.target = self
         historyPicker.action = #selector(selectHistory(_:))
         historyPicker.setAccessibilityLabel("Run history")
     }
 
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [captureID, .flexibleSpace, runID, copyID, rawID, logID]
+    private func makeWorkspaceHeader() -> NSStackView {
+        let title = NSTextField(labelWithString: "ChatRun")
+        title.font = .systemFont(ofSize: 17, weight: .semibold)
+        title.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let brand = NSStackView(views: [title])
+        brand.orientation = .horizontal
+        brand.alignment = .centerY
+        brand.spacing = 7
+        if isDev {
+            let tag = NSTextField(labelWithString: "DEV")
+            tag.font = .monospacedSystemFont(ofSize: 10, weight: .semibold)
+            tag.textColor = .secondaryLabelColor
+            brand.addArrangedSubview(tag)
+        }
+        let space = NSView()
+        space.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let actions = NSStackView(views: [captureButton, moreButton, runButton, copyButton, stopButton])
+        actions.orientation = .horizontal
+        actions.alignment = .centerY
+        actions.spacing = 10
+        actions.setCustomSpacing(16, after: moreButton)
+        let header = NSStackView(views: [brand, space, actions])
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = 12
+        return header
     }
 
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [captureID, .flexibleSpace, rawID, logID, runID, copyID]
-    }
-
-    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
-                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        let item = NSToolbarItem(itemIdentifier: identifier)
-        item.autovalidates = false
-        if identifier == runID || identifier == copyID {
-            let button = identifier == runID ? runButton : copyButton
-            item.label = button.title
-            item.paletteLabel = button.title
-            item.toolTip = button.toolTip
-            item.view = button
-            return item
+    @objc private func showWorkspaceActions(_ sender: NSButton) {
+        completionFocus = false
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, action: Selector, enabled: Bool) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.isEnabled = enabled
+            menu.addItem(item)
         }
-        let configuration: (String, String, Selector)
-        switch identifier {
-        case captureID: configuration = ("Capture", "clipboard", #selector(capture(_:)))
-        case rawID: configuration = ("Copy Raw", "doc.on.clipboard", #selector(copyRawOutput(_:)))
-        case logID: configuration = ("Full Log", "doc.text.magnifyingglass", #selector(revealLog(_:)))
-        default: return nil
-        }
-        item.label = configuration.0
-        item.paletteLabel = configuration.0
-        item.toolTip = configuration.0
-        item.image = NSImage(systemSymbolName: configuration.1, accessibilityDescription: configuration.0)
-        item.target = self
-        item.action = configuration.2
-        item.isEnabled = identifier == captureID
-        return item
+        let canRead = displayedRecord != nil && !running && !creating && !rawCopyInProgress
+        add("Copy Raw Output", action: #selector(copyRawOutput(_:)), enabled: canRead)
+        add("Reveal Full Log in Finder", action: #selector(revealLog(_:)), enabled: canRead)
+        menu.addItem(.separator())
+        add("Capture Clipboard", action: #selector(capture(_:)), enabled: !running && !creating && !rawCopyInProgress)
+        add("Import Alfred Projects…", action: #selector(importProjects(_:)), enabled: !running && !creating && !rawCopyInProgress)
+        // Menu tracking is synchronous. Prevent auto-hide while it is open.
+        modalDepth += 1
+        defer { modalDepth -= 1 }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY - 5), in: sender)
+        hideAfterFocusLoss()
     }
 
     private var displayedRecord: RunRecord? { inspection ?? currentRecord }
@@ -979,8 +1044,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func updateActions() {
         let warning = captured && inspection == nil ? Context.formatWarning(input.editor.string) : nil
-        runButton.title = warning == nil ? "Run" : "Run Anyway"
-        runButton.sizeToFit()
+        runButton.title = warning == nil ? (currentRecord == nil ? "Run" : "Run Again") : "Run Anyway"
         runButton.isEnabled = canRun
         let hasResult = displayedRecord.map { !$0.status.active } ?? false
         let canCopy = hasResult && runStore != nil && !running && !creating && !rawCopyInProgress
@@ -992,21 +1056,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         outputMode.setEnabled(!running && displayedRecord != nil && analyzeLongOutput, forSegment: 1)
         stopButton.isHidden = !running
         stopButton.isEnabled = running && activeRecord?.status != .cancelling
-        for item in workspace?.toolbar?.items ?? [] {
-            if item.itemIdentifier == rawID || item.itemIdentifier == logID { item.isEnabled = canCopy }
-            if item.itemIdentifier == captureID { item.isEnabled = !running && !creating && !rawCopyInProgress }
-            if item.itemIdentifier == runID { item.isEnabled = runButton.isEnabled; item.label = runButton.title }
-            if item.itemIdentifier == copyID { item.isEnabled = copyButton.isEnabled }
-            #if compiler(>=6.2)
-            if #available(macOS 26.0, *) {
-                if item.itemIdentifier == runID || item.itemIdentifier == copyID {
-                    let primary = (item.itemIdentifier == copyID && canCopy) || (item.itemIdentifier == runID && canRun && !canCopy)
-                    item.style = primary ? .prominent : .plain
-                    item.backgroundTintColor = primary ? .controlAccentColor : nil
-                }
-            }
-            #endif
-        }
+        captureButton.isHidden = running
+        captureButton.isEnabled = !running && !creating && !rawCopyInProgress
+        moreButton.isHidden = running
+        moreButton.isEnabled = !running && !creating && !rawCopyInProgress
+        runButton.isHidden = running || inspection != nil
+        copyButton.isHidden = !hasResult || running
+        WorkspaceAppearance.action(runButton, primary: !hasResult)
+        WorkspaceAppearance.action(copyButton, primary: true)
+        WorkspaceAppearance.action(stopButton, destructive: true)
+        output.headingGroup.isHidden = !outputMode.isHidden
+        let hint = inspection == nil ? (historyHint ?? currentRecord.map(lastRunDescription)) : nil
+        lastRunLabel.stringValue = hint ?? ""
+        lastRunLabel.toolTip = hint
+        lastRunLabel.isHidden = hint == nil || running || creating
         if let runStoreError, !running, captured, target != nil {
             footer.stringValue = "Run storage unavailable: " + runStoreError
         }
@@ -1083,8 +1146,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 input.editor.isEditable = true
                 rebuildHistory()
                 completionFocus = true
-                let hint = lastRunDescription(record)
-                footer.stringValue = [record.project, record.target.path, record.target.branch, hint, record.error]
+                historyHint = lastRunDescription(record)
+                footer.stringValue = [record.project, record.target.path, record.target.branch, record.error]
                     .compactMap { $0 }.joined(separator: "  ·  ")
                 footer.toolTip = footer.stringValue
                 refreshContext()
@@ -1195,25 +1258,39 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func updateStatus() {
+        let color: NSColor
+        let symbol: String
         if running {
             let elapsed = Date().timeIntervalSince(activeRecord?.startedAt ?? launchTime ?? Date())
             let state = activeRecord?.status == .cancelling ? "Stopping" :
                 (activeRecord?.status == .running ? "Running" : "Starting")
             statusLabel.stringValue = state + " · " + durationLabel(elapsed)
-            statusLabel.textColor = .labelColor
+            color = .controlAccentColor
+            symbol = "clock"
         } else if let record = displayedRecord {
             let exit = record.exitCode.map { "Exit \($0)" } ?? "No exit status"
             let duration = record.duration.map { durationLabel($0) } ?? "Unknown duration"
             statusLabel.stringValue = record.status.rawValue.capitalized + " · " + exit + " · " + duration
             switch record.status {
-            case .succeeded: statusLabel.textColor = .systemGreen
-            case .failed, .interrupted: statusLabel.textColor = .systemOrange
-            default: statusLabel.textColor = .secondaryLabelColor
+            case .succeeded: color = .systemGreen; symbol = "checkmark.circle.fill"
+            case .failed: color = .systemRed; symbol = "xmark.circle.fill"
+            case .interrupted: color = .systemOrange; symbol = "exclamationmark.triangle.fill"
+            case .cancelled: color = .secondaryLabelColor; symbol = "stop.circle.fill"
+            default: color = .secondaryLabelColor; symbol = "clock"
             }
         } else {
             statusLabel.stringValue = "Ready"
-            statusLabel.textColor = .secondaryLabelColor
+            color = .secondaryLabelColor
+            symbol = "circle"
         }
+        statusLabel.textColor = color
+        statusLabel.toolTip = statusLabel.stringValue
+        if statusSurface.statusColor != color {
+            statusSurface.statusColor = color
+            statusGlyph.contentTintColor = color
+        }
+        if !running || statusGlyph.image == nil { statusGlyph.image = WorkspaceAppearance.symbol(symbol, size: 12) }
+        statusGlyph.isHidden = running
     }
 
     private func durationLabel(_ duration: TimeInterval) -> String {
@@ -1225,6 +1302,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private func updateElapsedTimer() {
         let visible = running && workspace?.isVisible == true
         spinner.isHidden = !visible
+        statusGlyph.isHidden = running
         if visible {
             spinner.startAnimation(nil)
             if elapsedTimer == nil {
@@ -1243,9 +1321,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let date = record.finishedAt ?? record.startedAt
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .abbreviated
-        let relative = formatter.localizedString(for: date, relativeTo: Date())
+        let relative = Date().timeIntervalSince(date) < 60 ? "just now" : formatter.localizedString(for: date, relativeTo: Date())
         let exit = record.exitCode.map { "Exit \($0)" } ?? record.status.rawValue.capitalized
-        return "Last run \(relative) (\(date.formatted(date: .abbreviated, time: .shortened))) · \(exit)"
+        return "Last run \(relative) · \(exit)"
     }
 
     private func rebuildHistory() {
