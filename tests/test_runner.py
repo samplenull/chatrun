@@ -121,6 +121,25 @@ class RunnerTests(unittest.TestCase):
         runner.execute("switch", [str(self.cwd), str(other), "0", ""])
         self.assertEqual(runner.execute("load", [])["update"]["ids"]["editor"]["text"], "echo first\n\necho second")
 
+    def test_poll_refreshes_clean_draft_but_preserves_dirty_editor(self):
+        rev = self.revision()
+        with patch.object(runner, "clipboard", return_value="echo captured"):
+            runner.execute("append-hotkey", [])
+        dirty = runner.execute("poll", ["", "", str(self.cwd), rev, "1"])
+        self.assertNotIn("editor", dirty["update"]["ids"])
+        self.assertIn("unsaved", dirty["update"]["ids"]["message"]["text"])
+        clean = runner.execute("poll", ["", "", str(self.cwd), rev, "0"])
+        self.assertEqual(clean["update"]["ids"]["editor"]["text"], "echo captured")
+        self.assertEqual(clean["variables"]["revision"], self.revision())
+
+    def test_capture_open_does_not_submit(self):
+        with patch.object(runner, "clipboard", return_value="echo not executed"):
+            runner.execute("capture-open", [])
+        with runner.locked() as state:
+            self.assertFalse(runner.active_run(state))
+            self.assertEqual(runner.draft(state, str(self.cwd))["text"], "echo not executed")
+        self.assertEqual(runner.history(), [])
+
     def test_edited_path_must_be_applied(self):
         with self.assertRaises(runner.UserError):
             runner.execute("start", [str(self.cwd), self.revision(), "echo nope", "", "/tmp"])
