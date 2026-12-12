@@ -19,9 +19,6 @@
     },
     "confirm": {
       "default": ""
-    },
-    "dirty": {
-      "default": "0"
     }
   },
   "pulse": {
@@ -32,10 +29,9 @@
       "{var:view_run}",
       "{var:signature}",
       "{var:cwd}",
-      "{var:revision}",
-      "{var:dirty}"
+      "{var:revision}"
     ],
-    "interval": 1,
+    "interval": 0.5,
     "intervalmode": "delay"
   },
   "window": {
@@ -290,13 +286,15 @@
                 {
                   "triggers": "changed",
                   "action": {
-                    "type": "json",
-                    "src": {
-                      "variables": {
-                        "dirty": "1",
-                        "confirm": ""
-                      }
-                    }
+                    "type": "script",
+                    "src": "/usr/bin/python3",
+                    "args": [
+                      "runner.py",
+                      "autosave",
+                      "{var:cwd}",
+                      "{var:revision}",
+                      "{value:editor.text}"
+                    ]
                   }
                 }
               ]
@@ -311,58 +309,6 @@
                 "stretch": "horizontal"
               },
               "components": [
-                {
-                  "type": "button",
-                  "id": "save",
-                  "text": "Save",
-                  "shortcut": "⌘S",
-                  "events": [
-                    {
-                      "triggers": "actioned",
-                      "action": {
-                        "type": "script",
-                        "src": "/usr/bin/python3",
-                        "args": [
-                          "runner.py",
-                          "save",
-                          "{var:cwd}",
-                          "{var:revision}",
-                          "{value:editor.text}"
-                        ]
-                      }
-                    }
-                  ],
-                  "bordered": false,
-                  "tooltip": "Save",
-                  "font": {
-                    "size": 13,
-                    "weight": "medium"
-                  }
-                },
-                {
-                  "type": "button",
-                  "id": "reload",
-                  "text": "Refresh",
-                  "events": [
-                    {
-                      "triggers": "actioned",
-                      "action": {
-                        "type": "script",
-                        "src": "/usr/bin/python3",
-                        "args": [
-                          "runner.py",
-                          "load"
-                        ]
-                      }
-                    }
-                  ],
-                  "bordered": false,
-                  "tooltip": "Refresh",
-                  "font": {
-                    "size": 13,
-                    "weight": "medium"
-                  }
-                },
                 {
                   "type": "button",
                   "id": "clear",
