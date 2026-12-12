@@ -31,7 +31,7 @@ class UserError(Exception):
 
 
 def now():
-    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")
 
 
 def init():
@@ -149,7 +149,6 @@ def save_draft(state, cwd, revision, text):
     check_text(text)
     if d["text"] != text:
         d.update(text=text, revision=d["revision"] + 1)
-        persist(state)
     return d
 
 
@@ -226,8 +225,9 @@ def worker(ident, lease_fd):
             m.update(status="cancelled")
             return
         env = dict(os.environ)
-        # Alfred's UI variables must not become part of the user's script environment.
-        env = {k: v for k, v in env.items() if not k.startswith("alfred_")}
+        # Remove Alfred-specific metadata and our UI variables from the child environment.
+        env = {k: v for k, v in env.items() if not k.startswith("alfred_") and k not in
+               {"cwd", "revision", "confirm", "view_run", "signature"}}
         env.setdefault("PYTHONUNBUFFERED", "1")
         with (path / "output.log").open("ab", buffering=0) as log:
             proc = subprocess.Popen([m["shell"], "-l", "-e", "-o", "pipefail",
@@ -379,12 +379,14 @@ def execute(mode, args):
             if old.strip():
                 save_draft(state, old, rev, text)
             state["current"] = new
+            draft(state, new)
             persist(state)
             return merge(context_ui(state), message("Working directory selected."))
         if mode in {"save", "append", "start", "clear"}:
             cwd, rev, text = args[:3]
             d = save_draft(state, cwd, rev, text)
             if mode == "save":
+                persist(state)
                 return merge(message("Draft saved."), {"variables": {"revision": str(d["revision"])}})
             if mode == "append":
                 append_text(d, clipboard())
@@ -403,6 +405,7 @@ def execute(mode, args):
             fp = fingerprint(cwd, text)
             match = next((m for m in history() if m["fingerprint"] == fp), None)
             if match and args[3] != fp:
+                persist(state)
                 return merge(message("Already run on " + match["started_at"] + ". Press Run again to confirm.", True),
                              {"variables": {"confirm": fp, "revision": str(d["revision"])}})
             ident = submit(state, cwd, text)
