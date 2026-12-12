@@ -42,16 +42,22 @@ public enum Context {
 
     // The caller must use a background queue. Read while the process runs.
     private static func command(_ executable: String, _ args: [String],
-                                cwd: String? = nil, timeout: Double = 3) throws -> (Int32, Data) {
+                                cwd: String? = nil, timeout: Double = 3,
+                                input: FileHandle? = nil, captureError: Bool = false) throws -> (Int32, Data) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = args
         process.environment = cleanEnvironment
         if let cwd { process.currentDirectoryURL = URL(fileURLWithPath: cwd) }
-        process.standardInput = FileHandle.nullDevice
+        process.standardInput = input ?? FileHandle.nullDevice
         let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
+        if captureError {
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = pipe
+        } else {
+            process.standardOutput = pipe
+            process.standardError = FileHandle.nullDevice
+        }
         try process.run()
         // A bounded Git/preflight call; no background shell execution.
         let timer = DispatchWorkItem {
@@ -251,6 +257,34 @@ public enum Context {
         return try names.split(separator: "\n").map(String.init).filter { remote in
             let (exists, _) = try git(project.root, ["show-ref", "--verify", "--quiet", "refs/remotes/" + remote + "/" + branch])
             return exists == 0
+        }
+    }
+
+    public static func validateScript(_ script: String) throws {
+        guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ContextError("Input is empty.")
+        }
+        guard script.utf8.count <= 60 * 1024, !script.contains("\0") else {
+            throw ContextError("Input exceeds 60 KiB or contains a NUL byte.")
+        }
+        // Use a private file descriptor rather than expose script content as a process argument.
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent("chatrun-preflight-" + UUID().uuidString)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: false,
+                               attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: temp) }
+        let file = temp.appendingPathComponent("input")
+        guard fm.createFile(atPath: file.path, contents: Data(script.utf8),
+                            attributes: [.posixPermissions: 0o600]) else {
+            throw ContextError("Cannot prepare shell syntax check.")
+        }
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        let (code, diagnostics) = try command("/bin/zsh", ["-f", "-n"], input: handle, captureError: true)
+        if code != 0 {
+            let detail = String(decoding: diagnostics, as: UTF8.self)
+                .split(whereSeparator: \.isNewline).first.map { String($0.prefix(200)) } ?? "Invalid input."
+            throw ContextError("Shell syntax: " + detail)
         }
     }
 
