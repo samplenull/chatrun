@@ -246,18 +246,46 @@ private extension AppDelegate {
         p.report("firstVisible", first)
         p.report("copy", copies)
 
-        // Scroll away, select, then append. No animated or logical jump back to the tail.
+        // Tail following is independent of motion and restarts for each command.
         showWorkspace()
         let lines = String(repeating: "scrollback fixture\n", count: 500)
-        output.display(OutputAppearance.attributed(Data(lines.utf8), truncated: false, fontSize: 15))
+        let clip = output.editor.enclosingScrollView!.contentView
+        func atTail() -> Bool { clip.documentRect.maxY - clip.bounds.maxY <= 4 }
+        func publish(_ value: String) {
+            output.display(OutputAppearance.attributed(Data(value.utf8), truncated: false, fontSize: 15))
+        }
+        output.streaming = true
+        output.resetTailFollow()
+        publish(lines)
+        precondition(atTail() && clip.bounds.origin.y > 0, "Initial output must follow the tail")
+        publish(lines + "first append\n")
+        precondition(atTail(), "Streaming output must remain at the tail")
+
+        // Scroll away without selecting. Then select and append again.
         output.editor.scrollToBeginningOfDocument(nil)
+        output.editor.setSelectedRange(NSRange(location: 0, length: 0))
+        let top = clip.bounds.origin
+        publish(lines + "first append\nsecond append\n")
+        precondition(clip.bounds.origin == top && !atTail(), "Manual scroll must pause following")
         output.editor.setSelectedRange(NSRange(location: 2, length: 5))
         let origin = output.editor.visibleRect.origin
-        #if MOTION_LAB
-        output.streaming = true
-        #endif
-        output.display(OutputAppearance.attributed(Data((lines + "end\n").utf8), truncated: false, fontSize: 15))
+        publish(lines + "first append\nsecond append\nend\n")
         precondition(output.editor.visibleRect.origin == origin && output.editor.selectedRange() == NSRange(location: 2, length: 5))
+
+        // Returning to the bottom re-enables following; a rerun resets even a
+        // selected, scrolled-back previous result.
+        output.editor.setSelectedRange(NSRange(location: 0, length: 0))
+        output.editor.scrollToEndOfDocument(nil)
+        precondition(atTail(), "End of document must be reachable")
+        publish(lines + "first append\nsecond append\nend\nresumed\n")
+        precondition(atTail(), "Following must resume at the bottom")
+        output.editor.scrollToBeginningOfDocument(nil)
+        output.editor.setSelectedRange(NSRange(location: 2, length: 5))
+        publish("")
+        output.resetTailFollow()
+        publish(lines)
+        precondition(atTail() && output.editor.selectedRange().length == 0, "A fresh run must reset following")
+        output.streaming = false
         for hidden in [false,true] {
             if hidden { window.orderOut(nil); updateElapsedTimer() }
             try await pause(450)
@@ -276,6 +304,8 @@ private extension AppDelegate {
                 let i = menu.items.firstIndex { ($0.representedObject as? String) == style.rawValue }!
                 menu.performActionForItem(at: i)
                 precondition(lab.batch == style && lab.enabled)
+                precondition(probeDefaults.persistentDomain(forName: Probe.suite)?["batch"] as? String == style.rawValue,
+                             "Selected effect must be persisted")
             }
             let menu = lab.menu(sampleAllowed: false)
             menu.performActionForItem(at: 0)
