@@ -2,7 +2,7 @@
 
 A native Alfred 6 workflow for quickly running a copied shell snippet in a chosen working directory and returning its result without opening a terminal.
 
-**Status: v0.1.4 experimental.** The runner and native UI are in development; the first local Alfred import and lifecycle tests are required before relying on it for data-changing commands.
+**Status: v0.1.5 experimental.** The runner and native UI are in development; the first local Alfred import and lifecycle tests are required before relying on it for data-changing commands.
 
 ## Install from source
 
@@ -18,20 +18,35 @@ The build creates an importable package locally. No runtime Python dependencies,
 
 ## Use
 
-1. For initial setup, invoke Alfred with `chatrun`. Choose a working directory with **Use folder**. Check the path and Git branch.
-2. Assign the workflow's single global hotkey (e.g. ⌥⌘R). Copy a complete command snippet in the browser and press this hotkey. ChatRun opens with the clipboard as fresh Input, not appended to previous commands.
-3. Review the input and press **Run** (⌘↩). The window shows the paired output and actual exit status.
-4. Press **Copy & close** (⌘⇧↩), then paste the report into the chat.
+1. Assign the workflow's single global hotkey (e.g. ⌥⌘R). Copy a complete shell snippet and press it. ChatRun opens with fresh Input.
+2. If the snippet contains a registered Project header, the target is resolved automatically. If not, choose the folder explicitly. For an unknown named project, this registers its name and repository root for future snippets.
+3. Review Input and the resolved directory/branch. Press **Run** (⌘↩).
+4. Press **Copy & close** (⌘⇧↩), then paste the report into chat.
 
-The selected directory is remembered. The keyword `chatrun` resumes the current workspace without reading the clipboard; `chatrun-capture` is the keyword equivalent of the capture hotkey. History and themes remain available but are secondary to the clipboard-to-result path. Empty or invalid clipboard input does not replace existing input; an active run cannot be replaced. If a new capture replaces an unexecuted edit, the previous text is retained locally in `recovered-draft.txt`.
+`chatrun` resumes the workspace without reading the clipboard; `chatrun-capture` loads fresh clipboard input. No shortcut executes code directly.
 
-The accumulation controls and triggers are intentionally removed from the user-facing workflow. Legacy runner actions remain for compatibility and regression tests. No shortcut executes a command without the visible Run action.
+### Project context protocol
+
+Put plain comments at the beginning of each project-specific executable shell block:
+
+```sh
+# Project: ChatRun
+# Branch: feat/chatrun-v0.1
+git status --short
+```
+
+Project names are matched case-insensitively against an explicitly registered local directory. For Git projects, registering a worktree registers its primary checkout and Git common directory. ChatRun discovers worktrees with `git worktree list --porcelain -z`. With no Worktree or Branch header, the primary checkout is used. Branch selects a unique matching worktree; Worktree selects an exact directory basename or absolute path (including ~/). If both are present, both must match. Missing, invalid, ambiguous, or conflicting context blocks execution until resolved. A headerless capture requires a new explicit directory choice every time, even if the previous snippet used that project.
+
+Header values are literal, not evaluated as shell. Only leading comments are parsed, duplicates/empty headers are rejected, and Branch/Worktree require Project. The target is checked again at Run, and the worker checks the resolved path, Git common directory and actual branch before launching. This protects against accidental context errors; it is not a sandbox or a guarantee against concurrent Git changes after the final check or scripts that change directories themselves.
+
+Projects are stored locally in workflow state; nothing is sent to an external service. A new capture does not append to previous input. Empty/invalid clipboard input does not replace existing input. An active run cannot be replaced. Unexecuted replaced input can be recovered from `recovered-draft.txt`.
 
 ## First local smoke test
 
-Choose the local ChatRun checkout as the working directory. Copy this single block, press the capture hotkey, then verify the exact script before Run.
+Copy this single block, press the capture hotkey, choose the ChatRun checkout on first use, and verify the exact script before Run.
 
 ```sh
+# Project: ChatRun
 printf 'working directory: %s\n' "$PWD"
 git branch --show-current
 label="ChatRun smoke test"
@@ -59,7 +74,7 @@ If something fails, open Alfred's workflow debugger and report the error, a scre
 ## Execution contract and intentional limitations
 
 - A finite multiline script executes in one noninteractive login zsh process, with errexit and pipefail. This is **not** a persistent terminal session; cwd changes, variables and activated virtual environments do not carry across runs. Shell fail-fast has normal zsh exceptions.
-- One active run globally, an editable session per resolved working directory, explicit context selection. Last selection is remembered. No automatic extraction of all chat code, browser inspection or automatic execution.
+- One active run globally, an editable session per resolved working directory, explicit context selection. The project registry is remembered; fresh captures never implicitly inherit the last directory. No automatic extraction of all chat code, browser inspection or automatic execution.
 - UI is a native text editor and an HTML output preview with local lexical highlighting of JSON-like tokens, error/warning/success terms and numbers. Midnight, Graphite and Paper palettes are persisted. No ANSI colour emulation, editor token highlighting, PTY or interactive stdin in v0.1. The two native panes stretch with the window; a draggable divider and true tab control are not documented by Alfred. The preview is bounded to 64 KiB, control sequences are filtered for the display/report, and raw output is saved separately.
 - Input is limited to 60 KiB (safe argument size). Edits autosave on change. Input changes are synchronized while the window is open. During a run, editing and switching context are disabled. A stale Run refreshes the editor instead of executing unseen commands. Conflicting edits from another window are retained locally for recovery. New clipboard captures replace the current input rather than accumulating blocks.
 - Closing a window is intended not to cancel a job. Cancellation sends a request to its worker, which signals its own child process group. It cannot guarantee termination of processes that deliberately detach or outlive a failed worker. Commands spawning independent background daemons or requiring a TTY are outside the supported scope.
