@@ -25,7 +25,9 @@ jobs:
       - name: Test Swift package
         run: swift test --package-path macos/ChatRun
       - name: Check shell scripts
-        run: bash -n scripts/build-app.sh scripts/install-app.sh
+        run: |
+          bash -n scripts/build-app.sh
+          bash -n scripts/install-app.sh
       - name: Build signed Dev bundle
         env:
           SIGN_IDENTITY: '-'
