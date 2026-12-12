@@ -2,12 +2,12 @@
 
 The Alfred v0.1.8 prototype remains unchanged. The native package is under
 `macos/ChatRun`; see [handoff](NATIVE_MACOS_HANDOFF.md) for the product contract.
-Native Dev is ready for local integration testing, not Stable acceptance.
+Native 0.2.0 supports separate Dev and Stable installations. The initial Stable build is intended for local use; complete the acceptance checks on the target Mac before relying on it for critical commands.
 
 ## Build and install
 
 macOS 15 or newer with Swift/Xcode command-line tools. For the latest native
-Liquid Glass toolbar appearance, build with Xcode 26 or newer.
+Liquid Glass controls, build with Xcode 26 or newer.
 
 ```sh
 swift test --package-path macos/ChatRun
@@ -20,10 +20,13 @@ The shared local signing identity is used automatically; a configured identity
 that fails does not silently fall back to ad-hoc signing. SIGN_IDENTITY=-
 explicitly selects ad-hoc signing. Dev is ~/Applications/ChatRunDev.app,
 bundle ID com.samplenull.chatrun.dev. Stable has a separate identity,
-preferences and Application Support directory. Do not install Stable yet.
+preferences and Application Support directory. Install it from main with
+`bash scripts/install-app.sh --stable`. Settings, registered projects and
+run history are not automatically migrated from Dev. Quit Dev before launching
+Stable if both use the same hotkey.
 
-**Update ChatRun Dev through Alfred or Terminal, not through an active
-native ChatRun command.** The app vetoes termination while a run is active,
+**Update an installed ChatRun bundle through Alfred or Terminal, not through
+an active command in that same bundle.** The app vetoes termination while a run is active,
 including attempts by its own installer.
 
 ## Workflow
