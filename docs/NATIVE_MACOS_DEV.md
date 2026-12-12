@@ -68,6 +68,32 @@ including attempts by its own installer.
   The unified native toolbar adopts the system appearance on new SDKs.
   No continuous timer/spinner while hidden or idle.
 
+## Experimental Highlights
+
+Enable **Analyze Long Output (Local AI)** in the menu bar. It is off by
+default and runs only after completion, for output of at least 100 lines
+or 8 KiB. The Output / Highlights selector does not change the original
+output or the default report copied by Copy & Close.
+
+Rules retain conventional errors, warnings, relevant nearby lines,
+test/build summaries and the failure tail. On macOS 26+ with the
+Foundation Models framework available at build time and the on-device
+system model ready at runtime, the model can select additional line
+numbers from bounded candidate chunks. The display is reconstructed
+from the original sanitized log lines; generated prose and invalid
+line IDs are never used. No tools, network requests or command execution
+are provided to the model. Log contents are untrusted input.
+
+Model failure or unavailability leaves the rule-based findings usable.
+Partial model coverage is labeled. Analysis reads the saved raw log
+rather than only the 64 KiB display tail, up to an experimental 512 KiB
+limit. Larger logs are explicitly skipped. At most eight small model
+requests per run are allowed. Analysis is asynchronous and can be
+cancelled when changing runs or disabling the option; ordinary copying
+never waits for it. Highlights are a potentially incomplete extract,
+not a substitute for the raw log. Model quality and local availability
+require testing on an Apple Intelligence-capable Mac.
+
 ## Execution and data
 
 A narrowly scoped POSIX launcher creates a process group atomically,
