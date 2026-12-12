@@ -2,7 +2,7 @@
 
 A native Alfred 6 workflow for collecting shell command blocks from a chat, reviewing them, running them in a chosen working directory, and returning complete results without opening a terminal.
 
-**Status: v0.1.0 experimental.** The runner and native UI are in development; the first local Alfred import and lifecycle tests are required before relying on it for data-changing commands.
+**Status: v0.1.1 experimental.** The runner and native UI are in development; the first local Alfred import and lifecycle tests are required before relying on it for data-changing commands.
 
 ## Install from source
 
@@ -18,13 +18,13 @@ The build creates an importable package locally. No runtime Python dependencies,
 
 ## Use
 
-1. Invoke Alfred with `chatrun`. Type an absolute working directory (or `~/...`) and press **Use directory**. Check the resolved path and Git branch.
-2. Copy a command block in the browser. Click **Append clipboard**, or use the separate append hotkey after configuring it. Each clipboard block is appended to the selected directory's draft, separated by blank lines. Repeated identical last blocks are rejected.
-3. Repeat for additional blocks. Open ChatRun and review/edit the combined script. If the window was already open while using the background append hotkey, click **Reload** to read the stored draft. Click **Save draft** before leaving the window or using the background append hotkey if you have manually edited it.
+1. Invoke Alfred with `chatrun`. Type an absolute working directory (or `~/...`) and press **Use folder**. Check the resolved path and Git branch.
+2. Copy a command block in the browser. Click **Add clipboard**, or use the separate append hotkey after configuring it. Each clipboard block is appended to the selected directory's draft, separated by blank lines. Repeated identical last blocks are rejected.
+3. Repeat for additional blocks. Open ChatRun and review/edit the combined script. While the window is open, clean drafts refresh automatically from storage. If you manually edit the draft, press **Save** before using the background append hotkey or leaving the window. On a conflicting external update, copy your unsaved edits before pressing **Refresh**.
 4. Press **Run** (⌘↩). The script is saved as an immutable per-run input, the draft is cleared after submission, and the output panel follows the current run. An identical script in the same directory warns and requires a second explicit Run.
-5. **Copy report** returns the script, cwd, status, actual exit code, and bounded output preview; **Copy output** copies the raw log; **Reveal log** opens Finder at the full log file. **Older/Newer** browse run history after the current run finishes.
+5. **Copy & close** copies the same report and closes the UI. **Copy report** returns the script, cwd, status, actual exit code, and bounded output preview; **Raw** copies the raw log; **Log** opens Finder at the full log file. **← / →** browse run history after the current run finishes.
 
-Two Hotkey Trigger objects in the Alfred workflow editor are intentionally unassigned. Set your preferred shortcuts (e.g. ⌥⌘R for Open and ⌥⌘A for Append); the upper trigger opens ChatRun, the lower one appends the clipboard without opening a window. The `chatrun-add` keyword is a fallback for testing the append action. Hotkey actions never run a script directly. Opening ChatRun does not automatically import the current clipboard, since it might contain the result of a previous run.
+Three Hotkey Trigger objects are initially unassigned. Open (e.g. ⌥⌘R) shows the draft and output; Append (e.g. ⌥⌘A) adds clipboard text without opening a window; optional Capture & Open combines appending and opening for single-block runs (e.g. ⌥⌘C). Keyword equivalents: `chatrun`, `chatrun-add`, `chatrun-capture`. Capture requires an already selected working directory. No hotkey executes clipboard content. Plain Open never imports clipboard text automatically.
 
 ## First local smoke test
 
@@ -63,7 +63,7 @@ If something fails, open Alfred's workflow debugger and report the error, a scre
 - A finite multiline script executes in one noninteractive login zsh process, with errexit and pipefail. This is **not** a persistent terminal session; cwd changes, variables and activated virtual environments do not carry across runs. Shell fail-fast has normal zsh exceptions.
 - One active run globally, an editable combined draft per resolved working directory, explicit context selection. Last selection is remembered. No automatic extraction of all chat code, browser inspection or automatic execution.
 - UI is a native text editor and plain text output preview. No ANSI rendering, syntax highlighting, PTY or interactive stdin in v0.1. The preview is bounded to 64 KiB, control sequences are filtered for the display/report, and raw output is saved separately.
-- Draft is limited to 60 KiB (safe argument size). Save edits explicitly; stale windows reject writes rather than silently overwrite newer background additions. Copy unsaved edits before Reload. Separate block reordering is via editing the combined script.
+- Draft is limited to 60 KiB (safe argument size). Save edits explicitly; stale windows reject writes rather than silently overwrite newer background additions. Copy unsaved edits before Refresh. Separate block reordering is via editing the combined script.
 - Closing a window is intended not to cancel a job. Cancellation sends a request to its worker, which signals its own child process group. It cannot guarantee termination of processes that deliberately detach or outlive a failed worker. Commands spawning independent background daemons or requiring a TTY are outside the supported scope.
 - A worker disappearing without final status is marked interrupted, not succeeded. Local UI/process lifecycle still needs validation on the installed Alfred/macOS build.
 - Raw log copy may contain control sequences or large amounts of data; prefer a report or attaching the full log file for very large output. Clipboard, script and logs may contain secrets. Review before sharing.
@@ -80,3 +80,7 @@ docs/alfred-ui-research.md          Research and reference implementations
 ```
 
 See [Alfred UI research](docs/alfred-ui-research.md) for source references and the implementation rationale.
+
+### v0.1.1 UI iteration
+
+Based on the first successful local smoke test, this iteration reduces the window size, groups actions, uses the documented system monospace font, and shows concise local timestamps. Polling is once per second while the window is open (not a background daemon); it refreshes clean drafts and does not intentionally overwrite dirty drafts. The real Alfred event ordering, focus after Copy & close, and Capture & Open wiring still need a local test. Close the old window before importing an updated workflow; check hotkey assignments after re-import.
