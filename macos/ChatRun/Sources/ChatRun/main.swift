@@ -337,6 +337,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         menu.addItem(item("Capture Clipboard", #selector(capture(_:))))
         menu.addItem(item("Show Workspace", #selector(resume(_:))))
+        menu.addItem(item("Import Alfred Projects…", #selector(importProjects(_:))))
+        if !projects.isEmpty {
+            let manage = NSMenuItem(title: "Registered Projects", action: nil, keyEquivalent: "")
+            let aliases = NSMenu()
+            for project in projects.values.sorted(by: { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) {
+                let alias = item("Forget " + project.name + "…", #selector(forgetProject(_:)))
+                alias.representedObject = Context.alias(project.name)
+                alias.toolTip = project.root
+                aliases.addItem(alias)
+            }
+            manage.submenu = aliases
+            menu.addItem(manage)
+        }
         let shortcuts = NSMenuItem(title: "Global Shortcut", action: nil, keyEquivalent: "")
         let choices = NSMenu()
         for choice in Shortcut.allCases {
@@ -674,6 +687,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     switch result {
                     case .success(let (updated, directory)):
                         self.projects = updated
+                        self.rebuildMenu()
                         self.chosen = directory
                         self.refreshContext()
                     case .failure(let error):
@@ -755,6 +769,89 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    @objc private func importProjects(_ sender: Any?) {
+        guard !running, !creating, !rawCopyInProgress, registryError == nil else { return }
+        showWorkspace()
+        guard let window = workspace, window.attachedSheet == nil else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Import Alfred Project Registry"
+        panel.message = "Choose Alfred's state.json. Only validated project aliases will be imported."
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = supportDirectory.deletingLastPathComponent()
+            .appendingPathComponent("Alfred/Workflow Data/com.samplenull.chatrun", isDirectory: true)
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .OK, let source = panel.url else { return }
+            self.setBusy(true)
+            let registry = self.projects
+            let store = self.store
+            self.contextQueue.async {
+                let result = Result { try store.previewAlfredImport(from: source, existing: registry) }
+                DispatchQueue.main.async {
+                    switch result {
+                    case .failure(let error):
+                        self.setBusy(false); self.refreshContext(); self.presentError(error)
+                    case .success(let plan):
+                        let alert = NSAlert()
+                        alert.messageText = "Import \(plan.imported.count) project aliases?"
+                        alert.informativeText = "Existing aliases, Alfred state and all run history remain unchanged. \(plan.skipped) unavailable or conflicting entries will be skipped.\n\n" + plan.imported.joined(separator: ", ")
+                        if plan.imported.isEmpty {
+                            alert.addButton(withTitle: "OK")
+                            alert.beginSheetModal(for: window) { _ in self.setBusy(false); self.refreshContext() }
+                            return
+                        }
+                        alert.addButton(withTitle: "Import")
+                        alert.addButton(withTitle: "Cancel")
+                        alert.beginSheetModal(for: window) { response in
+                            guard response == .alertFirstButtonReturn else { self.setBusy(false); self.refreshContext(); return }
+                            self.saveRegistry(plan.projects)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @objc private func forgetProject(_ sender: NSMenuItem) {
+        guard !running, !creating, !rawCopyInProgress, registryError == nil,
+              let key = sender.representedObject as? String, let project = projects[key] else { return }
+        showWorkspace()
+        guard let window = workspace, window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "Forget \(project.name)?"
+        alert.informativeText = "Only the ChatRun project alias is removed. Git repositories, worktrees, files and history are unchanged."
+        alert.addButton(withTitle: "Forget")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertFirstButtonReturn else { return }
+            var updated = self.projects
+            updated.removeValue(forKey: key)
+            self.setBusy(true)
+            self.saveRegistry(updated)
+        }
+    }
+
+    private func saveRegistry(_ registry: [String: Project]) {
+        let store = self.store
+        contextQueue.async {
+            let result = Result { try store.save(registry) }
+            DispatchQueue.main.async {
+                self.setBusy(false)
+                switch result {
+                case .success:
+                    self.projects = registry
+                    self.chosen = nil
+                    self.rebuildMenu()
+                    self.refreshContext()
+                case .failure(let error):
+                    self.refreshContext()
+                    self.presentError(error)
                 }
             }
         }
