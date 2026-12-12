@@ -457,7 +457,7 @@ def submit(state, cwd, text):
     (path / "script.sh").write_text(text, encoding="utf-8")
     (path / "output.log").touch()
     m = {"id": ident, "cwd": cwd, "session_id": draft(state, cwd).setdefault("session_id", uuid.uuid4().hex),
-         "branch": actual_branch, "git_common": common_dir(cwd), "shell": SHELL,
+         "branch": actual_branch, "git_common": common_dir(cwd), "context_headers": headers, "shell": SHELL,
          "fingerprint": fingerprint(cwd, text), "status": "starting",
          "started_at": now(), "exit_code": None}
     write(path / "metadata.json", m)
@@ -663,6 +663,8 @@ def run_ui(state, ident, previous="", inspection=""):
     if not ident:
         if previous == "empty":
             return {}
+        cwd = state["current"]
+        controls["run"]["enabled"] = controls["run"]["enabled"] and not context_problem(state, cwd, draft(state, cwd))
         return response({**controls, "run_status": {"text": "Ready", "colour": p["muted"]},
                          "run_context": {"text": "Output will appear here"},
                          "output": {"text": output_html("", p)}},
@@ -938,7 +940,8 @@ def main():
             notify(str(exc))
             print(str(exc), file=sys.stderr)
             if mode == "capture-open":
-                print("open")
+                # Do not launch the previous input on a failed clipboard capture.
+                raise SystemExit(1)
             return
         result = message(str(exc), True)
     print(json.dumps(result, ensure_ascii=False))
