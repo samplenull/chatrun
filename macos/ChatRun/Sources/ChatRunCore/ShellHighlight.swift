@@ -14,7 +14,7 @@ public enum ShellHighlight {
     // Ranges use UTF-16 to match TextKit. Quoted strings and comments are
     // matched before other tokens, so operators inside them are not colored.
     private static let pattern = try! NSRegularExpression(pattern:
-        #"(?<comment>(?<![^\s;|&()<>])\#[^\r\n]*)|(?<single>'[^']*(?:'|$))|(?<double>"(?:\\[\s\S]|[^"\\])*(?:"|$))|(?<escape>\\[\s\S])|(?<variable>\$(?:\{[^}\r\n]*\}|[A-Za-z_][A-Za-z0-9_]*|[0-9?#!@*$-]))|(?<operator>&&|\|\||<<-?|>>|[;|&<>()])|(?<newline>\r\n|\n|\r)|(?<word>[^\s"'\\$;|&<>()]+)|(?<dollar>\$)"#)
+        #"(?<comment>(?<![^\s;|&()<>])[#][^\r\n]*)|(?<single>'[^']*(?:'|$))|(?<double>"(?:\\[\s\S]|[^"\\])*(?:"|$))|(?<escape>\\[\s\S])|(?<variable>\$(?:\{[^}\r\n]*\}|[A-Za-z_][A-Za-z0-9_]*|[0-9?#!@*$-]))|(?<operator>&&|\|\||<<-?|>>|[;|&<>()])|(?<newline>\r\n|\n|\r)|(?<word>[^\s"'\\$;|&<>()]+)|(?<dollar>\$)"#)
     private static let interpolation = try! NSRegularExpression(pattern:
         #"(?<!\\)\$(?:\{[^}\r\n]*\}|[A-Za-z_][A-Za-z0-9_]*|[0-9?#!@*$-])"#)
     private static let assignment = try! NSRegularExpression(pattern: #"^[A-Za-z_][A-Za-z0-9_]*="#)
