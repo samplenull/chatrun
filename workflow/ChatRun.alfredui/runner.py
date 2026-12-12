@@ -374,6 +374,8 @@ def preserve_input(d, replacement):
 
 def capture_input(state, text):
     check_text(text)
+    if not text.strip():
+        text = ""
     old = draft(state, state["current"])
     preserve_input(old, text)
     try:
@@ -733,6 +735,7 @@ def run_ui(state, ident, previous="", inspection=""):
         "use_directory": {"enabled": not active and not inspection},
         "run_picker": {"enabled": not active},
         "cancel": {"enabled": bool(active and ident == active), "hidden": not bool(active and ident == active)},
+        "stop_group": {"hidden": not bool(active and ident == active)},
         "copy_close": {"enabled": bool(ident and not active)},
         "copy_report": {"enabled": bool(ident)},
         "copy_full": {"enabled": bool(ident)},
