@@ -5,6 +5,7 @@ import contextlib
 import datetime as dt
 import fcntl
 import hashlib
+import html
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,76 @@ LIMIT = 60 * 1024
 PREVIEW = 64 * 1024
 ACTIVE = {"starting", "running", "cancelling"}
 SHELL = "/bin/zsh"
+
+# All colour values are local constants, never derived from command output.
+THEMES = {
+    "midnight": {"appearance": "dark", "base": "#151B25", "panel": "#1C2533", "code": "#101620",
+                 "fg": "#DCE5F2", "muted": "#9BAFC7", "accent": "#82B6FF", "border": "#334258",
+                 "green": "#8BD5A7", "red": "#FF969C", "amber": "#F2C879", "purple": "#C8A5F8"},
+    "graphite": {"appearance": "dark", "base": "#202123", "panel": "#292B2E", "code": "#17181A",
+                 "fg": "#E4E5E7", "muted": "#A5A9B1", "accent": "#9BCBFF", "border": "#40444B",
+                 "green": "#9BD5A6", "red": "#F3A0A4", "amber": "#E8C58B", "purple": "#C9B1F2"},
+    "paper": {"appearance": "light", "base": "#EAEFF5", "panel": "#F7F9FC", "code": "#FFFFFF",
+              "fg": "#263448", "muted": "#52647D", "accent": "#245DA7", "border": "#CFD9E6",
+              "green": "#207743", "red": "#B12B40", "amber": "#925B09", "purple": "#7547A6"},
+}
+
+
+def theme(state):
+    return THEMES.get(state.get("theme"), THEMES["midnight"])
+
+
+def escaped(text):
+    # Also escape Alfred placeholder delimiters in untrusted log contents.
+    return html.escape(text).replace("{", "&#123;").replace("}", "&#125;")
+
+
+TOKENS = re.compile(r'(?P<key>"(?:\\.|[^"\\])*"(?=\s*:))|'
+                    r'(?P<string>"(?:\\.|[^"\\])*")|'
+                    r'(?P<literal>\b(?:true|false|null)\b)|'
+                    r'(?P<number>(?<![\w.])-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.]))|'
+                    r'(?P<bad>\b(?:error|failed|failure|fatal|exception|traceback)\b)|'
+                    r'(?P<warn>\b(?:warning|warn|deprecated|ResourceWarning)\b)|'
+                    r'(?P<good>\b(?:ok|passed|succeeded|success)\b)', re.IGNORECASE)
+
+
+def output_html(text, palette, running=False):
+    parts = []
+    end = 0
+    for match in TOKENS.finditer(text):
+        parts.append(escaped(text[end:match.start()]))
+        parts.append('<span class="' + match.lastgroup + '">' + escaped(match.group()) + '</span>')
+        end = match.end()
+    parts.append(escaped(text[end:]))
+    # No remote resources, no executable log content, no navigation links.
+    css = ("html,body{margin:0;background:" + palette["code"] + ";color:" + palette["fg"] + ";}"
+           "pre{margin:0;padding:12px;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;"
+           "white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4;}"
+           ".key{color:" + palette["accent"] + ";}.string,.good{color:" + palette["green"] + ";}"
+           ".literal,.number{color:" + palette["purple"] + ";}.bad{color:" + palette["red"] + ";}"
+           ".warn{color:" + palette["amber"] + ";}")
+    scroll = "<script>window.scrollTo(0,document.body.scrollHeight)</script>" if running else ""
+    return ('<!doctype html><html><head><meta charset="utf-8">'
+            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
+            'style-src \'unsafe-inline\'; script-src \'unsafe-inline\'">'
+            '<style>' + css + '</style></head><body><pre>' + "".join(parts) + '</pre>' + scroll + '</body></html>')
+
+
+def theme_ui(state):
+    p = theme(state)
+    ids = {
+        "workspace": {"appearance": p["appearance"], "background": p["base"]},
+        "toolbar": {"background": p["panel"], "border": {"width": 1, "colour": p["border"]}},
+        "input_panel": {"background": p["panel"], "border": {"width": 1, "colour": p["border"]}},
+        "output_panel": {"background": p["panel"], "border": {"width": 1, "colour": p["border"]}},
+        "editor": {"background": p["code"], "colour": p["fg"]},
+        "theme_picker": {"selected": state.get("theme", "midnight")},
+        "context": {"colour": p["muted"]}, "run_context": {"colour": p["muted"]},
+        "editor_label": {"colour": p["accent"]}, "output_heading": {"colour": p["accent"]},
+        "message": {"colour": p["muted"]},
+    }
+    return response(ids)
+
 
 
 class UserError(Exception):
@@ -135,7 +206,7 @@ def check_text(text):
     if "\x00" in text:
         raise UserError("NUL bytes are not supported.")
     if len(text.encode("utf-8")) > LIMIT:
-        raise UserError("Draft exceeds 60 KiB. Run a local script file instead.")
+        raise UserError("Input exceeds 60 KiB. Run a local script file instead.")
 
 
 def save_draft(state, cwd, revision, text):
@@ -145,10 +216,10 @@ def save_draft(state, cwd, revision, text):
         raise UserError("Context changed in another window. Open ChatRun again.")
     d = draft(state, cwd)
     if str(d["revision"]) != revision:
-        raise UserError("Draft changed outside this window. Open ChatRun again.")
+        raise UserError("Input changed outside this window. Open ChatRun again.")
     check_text(text)
     if d["text"] != text:
-        d.update(text=text, revision=d["revision"] + 1, append_offsets={})
+        d.update(text=text, revision=d["revision"] + 1, append_offsets={}, run_id="")
     return d
 
 
@@ -163,7 +234,7 @@ def append_text(d, block):
     # manual edit racing an external clipboard append to preserve both.
     offsets = d.setdefault("append_offsets", {})
     offsets[str(d["revision"])] = len(d["text"])
-    d.update(text=text, revision=d["revision"] + 1)
+    d.update(text=text, revision=d["revision"] + 1, run_id="")
 
 
 def editor_ui(d):
@@ -193,7 +264,7 @@ def autosave(state, cwd, revision, text):
             suffix = suffix.lstrip("\n")
         combined = text + suffix
         check_text(combined)
-        d.update(text=combined, revision=d["revision"] + 1, append_offsets={})
+        d.update(text=combined, revision=d["revision"] + 1, append_offsets={}, run_id="")
         persist(state)
         return merge(editor_ui(d), message("Clipboard added."))
     # Another window modified the draft, or a delayed event came from a
@@ -201,7 +272,7 @@ def autosave(state, cwd, revision, text):
     # text privately for recovery rather than overwriting newer commands.
     recovery = ROOT / "recovered-draft.txt"
     recovery.write_text(text, encoding="utf-8")
-    return merge(editor_ui(d), message("Draft changed elsewhere. Your edit is saved in " + str(recovery), True))
+    return merge(editor_ui(d), message("Input changed elsewhere. Your edit is saved in " + str(recovery), True))
 
 
 def clipboard():
@@ -230,7 +301,8 @@ def submit(state, cwd, text):
     path.mkdir(mode=0o700)
     (path / "script.sh").write_text(text, encoding="utf-8")
     (path / "output.log").touch()
-    m = {"id": ident, "cwd": cwd, "branch": git_branch(cwd), "shell": SHELL,
+    m = {"id": ident, "cwd": cwd, "session_id": draft(state, cwd).setdefault("session_id", uuid.uuid4().hex),
+         "branch": git_branch(cwd), "shell": SHELL,
          "fingerprint": fingerprint(cwd, text), "status": "starting",
          "started_at": now(), "exit_code": None}
     write(path / "metadata.json", m)
@@ -345,6 +417,38 @@ def merge(a, b):
     return result
 
 
+def reset_session(d):
+    d.update(text="", revision=d["revision"] + 1, append_offsets={},
+             run_id="", session_id=uuid.uuid4().hex)
+
+
+def current_run(state):
+    cwd = state["current"]
+    return draft(state, cwd).get("run_id", "") if cwd else ""
+
+
+def run_items(state):
+    cwd = state["current"]
+    session = draft(state, cwd).get("session_id") if cwd else None
+    entries = [{"text": "Current input", "value": ""}]
+    runs = history()
+    current = [m for m in runs if session and m.get("session_id") == session]
+    previous = [m for m in runs if not session or m.get("session_id") != session]
+    for group, title in ((current, "Session"), (previous[:30], "History")):
+        if group:
+            entries.append({"type": "separator"})
+        for index, m in enumerate(group):
+            stamp = dt.datetime.fromisoformat(m["started_at"]).astimezone().strftime("%d %b %H:%M:%S")
+            name = str(len(group) - index) if title == "Session" else Path(m["cwd"]).name
+            entries.append({"text": title + " · " + name + " · " + stamp + " · " + m["status"],
+                            "value": m["id"]})
+    return entries
+
+
+def workspace_ui(state):
+    return merge(merge(context_ui(state), run_ui(state, current_run(state))), theme_ui(state))
+
+
 def context_ui(state):
     cwd = state["current"]
     d = draft(state, cwd) if cwd else {"text": "", "revision": 0}
@@ -355,21 +459,43 @@ def context_ui(state):
         "directory": {"text": cwd},
         "context": {"text": (cwd + ("  ·  Git: " + branch if branch else "")) if cwd else "No working directory selected"},
         "recent": {"items": items, "selected": cwd},
-        "editor": {"text": d["text"]},
-    }, variables={"cwd": cwd, "revision": str(d["revision"]), "confirm": ""})
+        "editor": {"text": d["text"], "editable": not bool(active_run(state))},
+        "run_picker": {"items": run_items(state), "selected": ""},
+        "editor_label": {"text": "Input"},
+    }, variables={"cwd": cwd, "revision": str(d["revision"]), "confirm": "", "inspection": ""})
 
 
-def run_ui(state, ident, previous=""):
+def run_ui(state, ident, previous="", inspection=""):
     active = active_run(state)
+    p = theme(state)
+    controls = {
+        "run": {"enabled": not active and not inspection},
+        "append": {"enabled": not active and not inspection},
+        "clear": {"enabled": not active and not inspection},
+        "new_session": {"enabled": not active},
+        "editor": {"editable": not active and not inspection},
+        "recent": {"enabled": not active},
+        "directory": {"enabled": not active},
+        "use_directory": {"enabled": not active},
+        "run_picker": {"enabled": not active},
+        "cancel": {"enabled": bool(active and ident == active)},
+        "copy_close": {"enabled": bool(ident and not active)},
+        "copy_report": {"enabled": bool(ident)},
+        "copy_full": {"enabled": bool(ident)},
+        "reveal": {"enabled": bool(ident)},
+    }
     if not ident:
-        return response({"run_status": {"text": "No runs yet", "colour": "secondaryLabelColor"},
-                         "output": {"text": ""}},
-                        variables={"view_run": "", "signature": ""})
+        if previous == "empty":
+            return {}
+        return response({**controls, "run_status": {"text": "Ready", "colour": p["muted"]},
+                         "run_context": {"text": "Output will appear here"},
+                         "output": {"text": output_html("", p)}},
+                        variables={"view_run": "", "signature": "empty"})
     path = run_dir(ident)
     m = metadata(path)
     stat = (path / "output.log").stat()
-    signature = json.dumps([ident, m["status"], m.get("exit_code"), stat.st_size, stat.st_mtime_ns])
-    extra = {"variables": {"view_run": ident, "signature": signature}}
+    signature = json.dumps([ident, m["status"], m.get("exit_code"), stat.st_size,
+                            stat.st_mtime_ns, state.get("theme"), inspection, bool(active)])
     if signature == previous:
         return {}
     text, size = tail(path)
@@ -377,15 +503,15 @@ def run_ui(state, ident, previous=""):
     info = m["status"].capitalize() + (" · Exit " + str(rc) if rc is not None else "")
     if "duration_seconds" in m:
         info += " · %.2fs" % m["duration_seconds"]
-    local_time = dt.datetime.fromisoformat(m["started_at"]).astimezone().strftime("%d %b, %H:%M:%S")
-    info += " · " + (str(size) + " B" if size < 1024 else "%.1f KiB" % (size / 1024)) + " · " + local_time
+    info += " · " + (str(size) + " B" if size < 1024 else "%.1f KiB" % (size / 1024))
     if m.get("error"):
         info += " · " + m["error"]
-    colour = {"succeeded": "systemGreenColor", "failed": "systemRedColor",
-              "interrupted": "systemOrangeColor", "cancelled": "systemOrangeColor"}.get(m["status"], "secondaryLabelColor")
-    return response({"run_status": {"text": info, "colour": colour},
+    colour = {"succeeded": p["green"], "failed": p["red"],
+              "interrupted": p["amber"], "cancelled": p["amber"]}.get(m["status"], p["accent"])
+    return response({**controls, "run_status": {"text": info, "colour": colour},
                      "run_context": {"text": m["cwd"] + (" · " + m["branch"] if m["branch"] else "")},
-                     "output": {"text": text}}, **extra)
+                     "output": {"text": output_html(text, p, bool(active and ident == active))}},
+                    variables={"view_run": ident, "signature": signature})
 
 
 def notify(text):
@@ -400,6 +526,8 @@ def execute(mode, args):
     with locked() as state:
         active = active_run(state)
         if mode in {"append-hotkey", "capture-open"}:
+            if active:
+                raise UserError("A run is active. Finish or cancel it before adding input.")
             cwd = state["current"]
             if not cwd:
                 raise UserError("Open ChatRun and choose a directory first.")
@@ -409,37 +537,73 @@ def execute(mode, args):
             persist(state)
             return "Added to " + Path(cwd).name
         if mode == "load":
-            runs = history()
-            ident = active or (runs[0]["id"] if runs else "")
-            return merge(context_ui(state), run_ui(state, ident))
+            return workspace_ui(state)
+        if mode == "theme":
+            if args[0] not in THEMES:
+                raise UserError("Unknown theme.")
+            state["theme"] = args[0]
+            persist(state)
+            inspection = args[1].strip()
+            return merge(theme_ui(state), run_ui(state, inspection or current_run(state), inspection=inspection))
+        if mode == "inspect":
+            if active:
+                raise UserError("Wait for the active run.")
+            ident = args[0].strip()
+            if not ident:
+                return workspace_ui(state)
+            path = run_dir(ident)
+            return merge(run_ui(state, ident, inspection=ident), response(
+                {"editor": {"text": (path / "script.sh").read_text(encoding="utf-8"), "editable": False},
+                 "editor_label": {"text": "Executed input"}, "message": {"text": "Viewing saved run"}},
+                variables={"inspection": ident, "confirm": ""}))
+        if mode == "new-session":
+            if active:
+                raise UserError("Wait for the active run.")
+            cwd = state["current"]
+            if cwd:
+                reset_session(draft(state, cwd))
+                persist(state)
+            return merge(workspace_ui(state), message(""))
         if mode == "poll":
-            selected = args[0].strip() or active
-            result = run_ui(state, selected, args[1]) if selected else {}
             if len(args) >= 4:
                 cwd, rev = args[2:4]
-                if cwd == state["current"] and cwd:
-                    d = draft(state, cwd)
-                    if str(d["revision"]) != rev:
-                        return merge(result, editor_ui(d))
-                elif cwd != state["current"]:
-                    return merge(result, context_ui(state))
-            return result
+                if cwd != state["current"] or (cwd and str(draft(state, cwd)["revision"]) != rev):
+                    return workspace_ui(state)
+            inspection = args[4].strip() if len(args) >= 5 else ""
+            ident = inspection or current_run(state)
+            # No implicit history lookup: a new session starts with empty output.
+            if not ident and not args[0].strip() and args[1] in ("", "empty"):
+                return {}
+            return run_ui(state, ident, args[1], inspection)
         if mode == "autosave":
-            return autosave(state, *args)
+            if active or (len(args) > 3 and args[3].strip()):
+                return {}
+            before = current_run(state)
+            result = autosave(state, *args[:3])
+            if before and not current_run(state):
+                result = merge(result, run_ui(state, ""))
+            return result
         if mode == "switch":
-            new, old, rev, text = args
+            if active:
+                raise UserError("Wait for the active run.")
+            new, old, rev, text = args[:4]
+            inspection = args[4].strip() if len(args) > 4 else ""
             new = context_path(new)
             if old.strip():
                 if old != state["current"]:
                     return merge(context_ui(state), message("Context updated."))
-                if str(draft(state, old)["revision"]) == rev:
+                if not inspection and str(draft(state, old)["revision"]) == rev:
                     save_draft(state, old, rev, text)
             state["current"] = new
             draft(state, new)
             persist(state)
-            return merge(context_ui(state), message("Working directory selected."))
+            return merge(workspace_ui(state), message(""))
         if mode in {"save", "append", "start", "clear"}:
+            if active:
+                raise UserError("A run is already active. Wait or cancel it.")
             cwd, rev, text = args[:3]
+            if len(args) > (5 if mode == "start" else 3) and args[-1].strip():
+                raise UserError("Select Current input before editing or running.")
             if mode == "start" and args[4] != cwd:
                 raise UserError("Apply the directory field with Use directory before running.")
             if cwd == state["current"] and cwd and str(draft(state, cwd)["revision"]) != rev and mode in {"start", "append", "clear"}:
@@ -447,15 +611,15 @@ def execute(mode, args):
                     d = draft(state, cwd)
                     append_text(d, clipboard())
                     persist(state)
-                    return merge(context_ui(state), message(""))
+                    return merge(workspace_ui(state), message(""))
                 if mode == "start":
                     result = autosave(state, cwd, rev, text)
                     # Never execute a draft that changed since it was shown.
                     result = merge(result, editor_ui(draft(state, cwd)))
                     if "message" not in result.get("update", {}).get("ids", {}):
-                        result = merge(result, message("Draft updated. Review before running."))
+                        result = merge(result, message("Input updated. Review before running."))
                     return result
-                return merge(editor_ui(draft(state, cwd)), message("Draft updated. Review before clearing."))
+                return merge(editor_ui(draft(state, cwd)), message("Input updated. Review before clearing."))
             d = save_draft(state, cwd, rev, text)
             if mode == "save":
                 persist(state)
@@ -463,11 +627,11 @@ def execute(mode, args):
             if mode == "append":
                 append_text(d, clipboard())
                 persist(state)
-                return merge(context_ui(state), message("Clipboard appended."))
+                return merge(workspace_ui(state), message(""))
             if mode == "clear":
-                d.update(text="", revision=d["revision"] + 1, append_offsets={})
+                d.update(text="", revision=d["revision"] + 1, append_offsets={}, run_id="")
                 persist(state)
-                return merge(context_ui(state), message("Draft cleared."))
+                return merge(workspace_ui(state), message(""))
             if active:
                 raise UserError("A run is already active. Wait or cancel it.")
             if context_path(cwd) != cwd:
@@ -481,9 +645,9 @@ def execute(mode, args):
                 return merge(message("Already run on " + match["started_at"] + ". Press Run again to confirm.", True),
                              {"variables": {"confirm": fp, "revision": str(d["revision"])}})
             ident = submit(state, cwd, text)
-            d.update(text="", revision=d["revision"] + 1, append_offsets={})
+            d.update(revision=d["revision"] + 1, append_offsets={}, run_id=ident)
             persist(state)
-            return merge(merge(context_ui(state), run_ui(state, ident)), message(""))
+            return merge(workspace_ui(state), message(""))
         if mode == "cancel":
             ident = args[0].strip()
             if not active or ident != active:
@@ -510,13 +674,22 @@ def execute(mode, args):
                     subprocess.run(["/usr/bin/pbcopy"], stdin=f, check=True, timeout=30)
                 return message("Full raw output copied.")
             m = metadata(path)
+            if mode == "copy-close" and active:
+                raise UserError("Wait for the active run before closing.")
             output, _ = tail(path)
             report = ("[cwd] " + m["cwd"] + "\n[git] " + m["branch"] +
                       "\n[status] " + m["status"] + "\n[exit code] " + str(m["exit_code"]) +
                       "\n\n[script]\n" + (path / "script.sh").read_text(encoding="utf-8") +
                       "\n\n[output]\n" + output)
             subprocess.run(["/usr/bin/pbcopy"], input=report.encode("utf-8"), check=True, timeout=10)
-            return merge(message("Report copied."), {"finish": {}}) if mode == "copy-close" else message("Report copied.")
+            if mode == "copy-close":
+                cwd = state["current"]
+                inspection = args[1].strip() if len(args) > 1 else ""
+                if cwd and not inspection and current_run(state) == m["id"]:
+                    reset_session(draft(state, cwd))
+                    persist(state)
+                return {"finish": {}}
+            return message("Report copied.")
         raise UserError("Unknown action: " + mode)
 
 
