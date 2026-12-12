@@ -115,12 +115,15 @@ public final class RunStore {
 
     public func rawOutput(_ id: UUID) throws -> Data { try Data(contentsOf: logURL(id)) }
 
-    public func report(_ record: RunRecord) throws -> String {
+    public func report(_ record: RunRecord, compact: CompactOutput? = nil) throws -> String {
         let script = try script(record.id)
-        let data = try preview(record.id)
-        let size = (try fm.attributesOfItem(atPath: logURL(record.id).path)[.size] as? NSNumber)?.uint64Value ?? 0
-        let prefix = size > UInt64(Self.previewLimit) ? "[Earlier output omitted; full raw log saved locally.]\n" : ""
-        let output = OutputText.plain(data)
+        let output: String
+        if let compact {
+            guard compact.runID == record.id else { throw ContextError("Compact output belongs to another run.") }
+            output = compact.text
+        } else {
+            output = try reportPreview(record)
+        }
         let error = record.error.map { "\n[runner error] \($0)" } ?? ""
         return """
         [cwd] \(record.target.path)
@@ -132,8 +135,15 @@ public final class RunStore {
         \(script)
 
         [output]
-        \(prefix)\(output)
+        \(output)
         """
+    }
+
+    private func reportPreview(_ record: RunRecord) throws -> String {
+        let data = try preview(record.id)
+        let size = (try fm.attributesOfItem(atPath: logURL(record.id).path)[.size] as? NSNumber)?.uint64Value ?? 0
+        let prefix = size > UInt64(Self.previewLimit) ? "[Earlier output omitted; full raw log saved locally.]\n" : ""
+        return prefix + OutputText.plain(data)
     }
 }
 
@@ -150,13 +160,10 @@ public enum OutputText {
     public static func plain(_ data: Data) -> String { spans(data).map(\.text).joined() }
 
     public static func spans(_ data: Data) -> [Span] {
-        let bytes = [UInt8](data)
         var result: [Span] = []
         var pending = Data()
         var color: Color?
         var bold = false
-        var i = 0
-        var lastWasCR = false
         func flush() {
             guard !pending.isEmpty else { return }
             result.append(Span(text: String(decoding: pending, as: UTF8.self), color: color, bold: bold))
@@ -193,40 +200,66 @@ public enum OutputText {
                 }
             }
         }
-        while i < bytes.count {
-            let byte = bytes[i]; i += 1
-            if byte == 27 {
-                guard i < bytes.count else { break }
-                let kind = bytes[i]; i += 1
-                if kind == 91 {
-                    let start = i
-                    while i < bytes.count {
-                        let b = bytes[i]; i += 1
-                        if b >= 0x40 && b <= 0x7e {
-                            if b == 109 { flush(); sgr(bytes[start..<i-1]) }
-                            break
-                        }
-                    }
-                } else if [UInt8(93), 80, 88, 94, 95].contains(kind) {
-                    while i < bytes.count {
-                        let b = bytes[i]; i += 1
-                        if b == 7 { break }
-                        if b == 27, i < bytes.count, bytes[i] == 92 { i += 1; break }
-                    }
-                } else {
-                    var b = kind
-                    while b >= 0x20 && b <= 0x2f && i < bytes.count { b = bytes[i]; i += 1 }
-                }
-            } else if byte == 13 {
-                pending.append(10); lastWasCR = true
-            } else if byte == 10 {
-                if !lastWasCR { pending.append(byte) }
-                lastWasCR = false
-            } else if byte == 9 || (byte >= 32 && byte != 127) {
-                pending.append(byte); lastWasCR = false
-            }
-        }
+        var scanner = Scanner()
+        scanner.consume(data, emit: { pending.append($0) }, style: { parameters in
+            flush()
+            sgr(parameters[...])
+        })
         flush()
         return result
+    }
+
+    // Keep terminal control state across reads. OSC/DCS payloads can span
+    // newlines or arbitrarily many chunks and are never buffered.
+    struct Scanner {
+        private enum State { case text, escape, intermediate, csi, payload, payloadEscape }
+        private var state = State.text
+        private var parameters = [UInt8]()
+        private var lastWasCR = false
+
+        mutating func consume(_ data: Data, emit: (UInt8) -> Void, style: (([UInt8]) -> Void)? = nil) {
+            data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+                for byte in bytes {
+                    switch state {
+                    case .text:
+                        switch byte {
+                        case 27: state = .escape
+                        case 13: emit(10); lastWasCR = true
+                        case 10:
+                            if !lastWasCR { emit(10) }
+                            lastWasCR = false
+                        case 9, 32...126, 128...255:
+                            emit(byte)
+                            lastWasCR = false
+                        default: break
+                        }
+                    case .escape:
+                        switch byte {
+                        case 91:
+                            parameters.removeAll(keepingCapacity: true)
+                            state = .csi
+                        case 93, 80, 88, 94, 95: state = .payload
+                        case 0x20...0x2f: state = .intermediate
+                        default: state = .text
+                        }
+                    case .intermediate:
+                        if !(0x20...0x2f).contains(byte) { state = .text }
+                    case .csi:
+                        if (0x40...0x7e).contains(byte) {
+                            if byte == 109 { style?(parameters) }
+                            state = .text
+                        } else if style != nil {
+                            parameters.append(byte)
+                        }
+                    case .payload, .payloadEscape:
+                        if byte == 7 || (state == .payloadEscape && byte == 92) {
+                            state = .text
+                        } else {
+                            state = byte == 27 ? .payloadEscape : .payload
+                        }
+                    }
+                }
+            }
+        }
     }
 }

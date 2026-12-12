@@ -2,6 +2,22 @@ import AppKit
 import ChatRunCore
 
 enum OutputAppearance {
+    // Keep generated line labels and omissions visually separate from the log.
+    private static let annotations = try! NSRegularExpression(pattern:
+        #"(?m)^(?:\[.*\]$|\d+(?:–\d+ ×\d+)?: )"#)
+
+    static func compact(_ text: String, fontSize: CGFloat) -> NSMutableAttributedString {
+        let result = NSMutableAttributedString(string: text, attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular),
+            .foregroundColor: NSColor.labelColor
+        ])
+        let range = NSRange(location: 0, length: result.length)
+        for match in annotations.matches(in: text, range: range) {
+            result.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: match.range)
+        }
+        return result
+    }
+
     static func attributed(_ data: Data, truncated: Bool, fontSize: CGFloat) -> NSAttributedString {
         let result = NSMutableAttributedString(string: "")
         func append(_ text: String, color: NSColor, bold: Bool = false) {

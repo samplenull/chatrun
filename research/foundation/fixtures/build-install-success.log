@@ -1,0 +1,76 @@
+From https://github.com/example/chatrun
+ * branch            feat/native-macos -> FETCH_HEAD
+   6ba2b6c..813980f  feat/native-macos -> origin/feat/native-macos
+Updating 6ba2b6c..813980f
+Fast-forward
+ docs/NATIVE_MACOS_DEV.md                           |  51 +++-
+ macos/ChatRun/Sources/ChatRun/main.swift           | 287 ++++++++++++++++--
+ macos/ChatRun/Sources/ChatRunCore/Context.swift    | 328 +++++++++++++++++++++
+ macos/ChatRun/Sources/ChatRunCore/Headers.swift    |   4 +-
+ .../Tests/ChatRunCoreTests/ContextTests.swift      |  97 ++++++
+ 5 files changed, 733 insertions(+), 34 deletions(-)
+ create mode 100644 macos/ChatRun/Sources/ChatRunCore/Context.swift
+ create mode 100644 macos/ChatRun/Tests/ChatRunCoreTests/ContextTests.swift
+Building for debugging...
+[Planning deferred tasks]
+[8 / 33] ChatRunCore
+[20 / 70]
+[25 / 70]
+[32 / 70]
+[36 / 70]
+[39 / 70]
+[41 / 70]
+[42 / 70]
+[50 / 67] ChatRunCore
+[54 / 67] ChatRun-product
+[72 / 102]
+[84 / 110]
+[93 / 110]
+[94 / 110]
+[102 / 110] ChatRunCoreTests-product
+[104 / 110]
+[106 / 109] ChatRun-product
+[108 / 109] ChatRun-product
+Build complete! (4,30 sec)
+Test Suite 'All tests' started at 2026-12-12 12:51:19.799.
+Test Suite 'ChatRunCoreTests.xctest' started at 2026-12-12 12:51:19.804.
+Test Suite 'ContextTests' started at 2026-12-12 12:51:19.804.
+Test Case '-[ChatRunCoreTests.ContextTests testCreateWorktreeIsExplicitAndMatchesHeaders]' started.
+Test Case '-[ChatRunCoreTests.ContextTests testCreateWorktreeIsExplicitAndMatchesHeaders]' passed (1.805 seconds).
+Test Case '-[ChatRunCoreTests.ContextTests testHeaderlessRequiresFreshDirectoryAndSubfolderCannotRegister]' started.
+Test Case '-[ChatRunCoreTests.ContextTests testHeaderlessRequiresFreshDirectoryAndSubfolderCannotRegister]' passed (0.599 seconds).
+Test Case '-[ChatRunCoreTests.ContextTests testRegisterLinkedResolvesPrimaryAndBranch]' started.
+Test Case '-[ChatRunCoreTests.ContextTests testRegisterLinkedResolvesPrimaryAndBranch]' passed (2.151 seconds).
+Test Case '-[ChatRunCoreTests.ContextTests testStoreAndAdvisoryFormats]' started.
+Test Case '-[ChatRunCoreTests.ContextTests testStoreAndAdvisoryFormats]' passed (0.516 seconds).
+Test Case '-[ChatRunCoreTests.ContextTests testSyntaxCheckDoesNotExecuteAndAcceptsHeredoc]' started.
+Test Case '-[ChatRunCoreTests.ContextTests testSyntaxCheckDoesNotExecuteAndAcceptsHeredoc]' passed (0.419 seconds).
+Test Suite 'ContextTests' passed at 2026-12-12 12:51:25.294.
+	 Executed 5 tests, with 0 failures (0 unexpected) in 5.490 (5.491) seconds
+Test Suite 'HeadersTests' started at 2026-12-12 12:51:25.294.
+Test Case '-[ChatRunCoreTests.HeadersTests testHeaderlessAndCRLF]' started.
+Test Case '-[ChatRunCoreTests.HeadersTests testHeaderlessAndCRLF]' passed (0.000 seconds).
+Test Case '-[ChatRunCoreTests.HeadersTests testInvalidHeaders]' started.
+Test Case '-[ChatRunCoreTests.HeadersTests testInvalidHeaders]' passed (0.000 seconds).
+Test Case '-[ChatRunCoreTests.HeadersTests testLeadingCommentsAndLiteralValues]' started.
+Test Case '-[ChatRunCoreTests.HeadersTests testLeadingCommentsAndLiteralValues]' passed (0.000 seconds).
+Test Suite 'HeadersTests' passed at 2026-12-12 12:51:25.296.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.001 (0.001) seconds
+Test Suite 'ChatRunCoreTests.xctest' passed at 2026-12-12 12:51:25.296.
+	 Executed 8 tests, with 0 failures (0 unexpected) in 5.491 (5.492) seconds
+Test Suite 'All tests' passed at 2026-12-12 12:51:25.296.
+	 Executed 8 tests, with 0 failures (0 unexpected) in 5.491 (5.497) seconds
+◇ Test run started.
+↳ Testing Library Version: 2403
+↳ Target Platform: arm64e-apple-macos14.0
+✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.
+Signing: configured certificate
+Building for debugging...
+[Planning deferred tasks]
+[1 / 7]
+Build complete! (0,39 sec)
+/Users/developer/Projects/chatrun-native/build/.chatrun-build.REDACTED/ChatRunDev.app/Contents/Info.plist: OK
+Built: /Users/developer/Projects/chatrun-native/build/ChatRunDev.app
+Version: 0.2.0 (89)
+Git: 813980f64d95d99c833b235f216593abab407a5c
+Installed: /Users/developer/Applications/ChatRunDev.app
