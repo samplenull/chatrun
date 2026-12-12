@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -325,6 +326,63 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaises(runner.UserError):
             self.choose(opened, other)
         self.assertEqual(runner.execute("load", [])["variables"]["cwd"], str(self.cwd))
+
+    def test_clipboard_rejects_report_and_non_script_formats(self):
+        runner.execute("autosave", [str(self.cwd), self.revision(), "echo keep"])
+        report = "[cwd] /tmp\n[git] main\n[status] succeeded\n[exit code] 0\n\n[script]\npwd\n\n[output]\n/tmp"
+        for bad in (report, '{"ok": true}', '[1, 2]', '<html>hello</html>',
+                    '```sh\npwd\n```', "https://example.com", "if true; then\n"):
+            with self.subTest(bad=bad), patch.object(runner, "clipboard", return_value=bad):
+                with self.assertRaises(runner.UserError):
+                    runner.execute("capture-open", [])
+        self.assertEqual(runner.execute("load", [])["update"]["ids"]["editor"]["text"], "echo keep")
+        self.assertFalse(runner.history())
+
+    def test_shell_preflight_does_not_execute_and_allows_heredoc(self):
+        sentinel = self.root / "must-not-exist"
+        runner.validate_script("touch " + str(sentinel))
+        self.assertFalse(sentinel.exists())
+        runner.validate_script("cat <<'EOF'\n```php\nhello\n```\nEOF")
+        with self.assertRaises(runner.UserError):
+            self.start("if true; then")
+        self.assertFalse(runner.history())
+
+    def test_running_status_ticks_without_reloading_output(self):
+        started = self.start("sleep 2")
+        ident = started["variables"]["view_run"]
+        with runner.locked() as state:
+            first = runner.run_ui(state, ident)
+            old = json.loads(first["variables"]["signature"])
+            self.assertFalse(first["update"]["ids"]["cancel"]["hidden"])
+            self.assertFalse(first["update"]["ids"]["copy_close"]["enabled"])
+            self.assertIn("Elapsed", first["update"]["ids"]["run_detail"]["text"])
+            old[-1] = -1
+            tick = runner.run_ui(state, ident, json.dumps(old))
+            self.assertIn("run_status", tick["update"]["ids"])
+            self.assertNotIn("output", tick["update"]["ids"])
+            self.assertNotIn("run_picker", tick["update"]["ids"])
+        self.assertEqual(runner.execute("copy-on-return", [ident, ""]), {})
+        self.wait(ident)
+        with runner.locked() as state:
+            completed = runner.run_ui(state, ident, first["variables"]["signature"])
+        ids = completed["update"]["ids"]
+        self.assertTrue(ids["cancel"]["hidden"])
+        self.assertTrue(ids["copy_close"]["focus"])
+        self.assertIn("Succeeded", ids["run_status"]["text"])
+        self.assertIn("Exit 0", ids["run_detail"]["text"])
+        with patch.object(runner.subprocess, "run", return_value=None) as copy:
+            self.assertEqual(runner.execute("copy-on-return", [ident, ""]), {"finish": {}})
+            self.assertEqual(copy.call_args.args[0], ["/usr/bin/pbcopy"])
+        self.assertEqual(runner.execute("copy-on-return", [ident, ""]), {})
+
+    def test_history_return_clears_stale_message(self):
+        ident = self.start("printf old")["variables"]["view_run"]
+        self.wait(ident)
+        viewing = runner.execute("inspect", [ident])
+        self.assertEqual(viewing["update"]["ids"]["message"]["text"], "Viewing saved run")
+        current = runner.execute("inspect", [""])
+        self.assertEqual(current["update"]["ids"]["message"]["text"], "")
+        self.assertEqual(current["variables"]["inspection"], "")
 
     def test_edited_path_must_be_applied(self):
         with self.assertRaises(runner.UserError):
