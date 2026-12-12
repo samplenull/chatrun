@@ -10,6 +10,18 @@ enum SyntaxPalette {
                         green: CGFloat((hex >> 8) & 255) / 255,
                         blue: CGFloat(hex & 255) / 255, alpha: 1)
             }
+            #if !BASELINE_WORKSPACE
+            if dark {
+                switch kind {
+                case .comment: return rgb(0x8FA5BA)
+                case .string: return rgb(0xB7DDA1)
+                case .variable, .number: return rgb(0xFFCC88)
+                case .keyword, .op: return rgb(0xC3AEFF)
+                case .command: return rgb(0x81DFCA)
+                case .option: return rgb(0xA3C8FE)
+                }
+            }
+            #endif
             switch kind {
             case .comment: return rgb(dark ? 0x929BAA : 0x68717C)
             case .string: return rgb(dark ? 0xA8D6A0 : 0x346B39)

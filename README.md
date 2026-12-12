@@ -2,11 +2,11 @@
 
 A lightweight native macOS utility for running copied shell snippets and returning their output to AI conversations — without searching for a terminal tab.
 
-**Version 0.2.0 — initial native release.** No Alfred, Python runtime, model, API key or cloud service is required. The original Alfred v0.1.8 prototype remains available in this repository: [Alfred instructions](README.alfred.md).
+**Version 0.3.0 — workspace motion and streaming improvements.** No Alfred, Python runtime, model, API key or cloud service is required. The original Alfred v0.1.8 prototype remains available in this repository: [Alfred instructions](README.alfred.md).
 
 ## Install from source
 
-Requires macOS 15 or later and Swift/Xcode command-line tools. Build with Xcode 26 or later for Liquid Glass controls.
+Requires macOS 15 or later and Swift/Xcode command-line tools.
 
 ```sh
 swift test --package-path macos/ChatRun
@@ -18,6 +18,8 @@ The installer builds, signs, verifies and installs the release configuration int
 Stable and Dev have separate bundle identifiers, settings, project registries and run histories. Quit Dev before launching Stable if they share a global shortcut. Update the running app through Terminal or another runner, not through its own active command.
 
 ## Use
+
+Click the menu bar icon to open the workspace; right-click or Control-click for the menu. The Effects menu offers Light sweep, Aurora (Metal), Soft reveal, Phosphor and independently configurable motion cues. Preferences persist separately in Dev and Stable. Output follows the tail on each run until you scroll away; return to the bottom to resume. Child processes receive `NSUnbufferedIO=YES` by default unless explicitly configured otherwise; tools that honor it can stream output more promptly.
 
 1. Copy a complete shell snippet and press the capture shortcut (Stable default Option–Command–R; Dev default Control–Option–Command–R).
 2. Review the script and resolved project, worktree and branch. Register a project alias or explicitly choose a folder when needed.

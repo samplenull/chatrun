@@ -69,6 +69,14 @@ private final class WorkspaceWindow: NSWindow {
 
 private final class Pane: NSViewController {
     private let scroll = NSTextView.scrollableTextView()
+    #if !BASELINE_WORKSPACE
+    weak var motion: MotionLab?
+    var publishing = false
+    #endif
+    var streaming = false
+    private var followingTail = true
+    private var updatingDisplay = false
+    private var observedOriginY: CGFloat = 0
     let headerActions = NSStackView()
     let headingGroup = NSStackView()
     let leadingGroup = NSStackView()
@@ -88,6 +96,9 @@ private final class Pane: NSViewController {
 
     override func loadView() {
         let root = WorkspaceSurface(role: .pane)
+        #if !BASELINE_WORKSPACE
+        root.trailingPane = !editable
+        #endif
         let title = NSTextField(labelWithString: heading)
         title.font = .systemFont(ofSize: 13, weight: .semibold)
         title.setContentHuggingPriority(.required, for: .horizontal)
@@ -135,6 +146,9 @@ private final class Pane: NSViewController {
         editor.drawsBackground = true
         editor.backgroundColor = NSColor(name: nil) { appearance in
             let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            #if !BASELINE_WORKSPACE
+            if dark { return NSColor(srgbRed: 0.063, green: 0.094, blue: 0.129, alpha: 1) }
+            #endif
             return dark ? NSColor(srgbRed: 0.105, green: 0.115, blue: 0.13, alpha: 1) : .textBackgroundColor
         }
         editor.isRichText = false
@@ -184,16 +198,47 @@ private final class Pane: NSViewController {
             ])
         }
         view = root
+        if !editable {
+            let clip = scroll.contentView
+            clip.postsBoundsChangedNotifications = true
+            observedOriginY = clip.bounds.origin.y
+            NotificationCenter.default.addObserver(self, selector: #selector(outputBoundsChanged(_:)),
+                name: NSView.boundsDidChangeNotification, object: clip)
+        }
     }
 
-    func display(_ value: NSAttributedString) {
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    @objc private func outputBoundsChanged(_ notification: Notification) {
+        let clip = scroll.contentView
+        let y = clip.bounds.origin.y
+        guard y != observedOriginY else { return }
+        observedOriginY = y
+        guard !updatingDisplay else { return }
+        // Track scroll movement, not the increasing height of the log.
+        followingTail = clip.documentRect.maxY - clip.bounds.maxY <= 4
+    }
+
+    func resetTailFollow() {
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        observedOriginY = scroll.contentView.bounds.origin.y
+        followingTail = true
+    }
+
+    func display(_ value: NSAttributedString, duringRun: Bool = false) {
         emptyLabel.isHidden = value.length != 0
         guard let storage = editor.textStorage else { return }
         let clip = scroll.contentView
         let origin = clip.bounds.origin
-        let following = editor.bounds.maxY - clip.bounds.maxY < 28
         let selection = editor.selectedRange()
         let oldLength = storage.length
+        let following = selection.length == 0 && ((streaming || duringRun)
+            ? followingTail : (oldLength == 0 || clip.documentRect.maxY - clip.bounds.maxY < 28))
+        updatingDisplay = true
+        defer {
+            observedOriginY = clip.bounds.origin.y
+            updatingDisplay = false
+        }
         if oldLength <= value.length,
            storage.string == (value.string as NSString).substring(to: oldLength),
            storage.isEqual(to: value.attributedSubstring(from: NSRange(location: 0, length: oldLength))) {
@@ -205,8 +250,23 @@ private final class Pane: NSViewController {
         }
         editor.setSelectedRange(NSRange(location: min(selection.location, storage.length),
                                        length: min(selection.length, max(0, storage.length - min(selection.location, storage.length)))))
-        if following { editor.scrollRangeToVisible(NSRange(location: storage.length, length: 0)) }
-        else { clip.scroll(to: origin); scroll.reflectScrolledClipView(clip) }
+        if following {
+            // Reveal the last insertion position before pinning the viewport to the
+            // actual document bottom, including its text container inset.
+            editor.scrollRangeToVisible(NSRange(location: storage.length, length: 0))
+            var bounds = clip.bounds
+            bounds.origin.y = clip.documentRect.maxY - bounds.height
+            clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+            scroll.reflectScrolledClipView(clip)
+        } else {
+            clip.scroll(to: origin)
+            scroll.reflectScrolledClipView(clip)
+        }
+        #if !BASELINE_WORKSPACE
+        if publishing && following && value.length != 0 {
+            motion?.landed(delta: clip.bounds.origin.y - origin.y)
+        }
+        #endif
     }
 }
 
@@ -226,6 +286,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let hotKey = HotKey()
     private var shortcut: Shortcut?
     private var statusItem: NSStatusItem!
+    private var statusMenu = NSMenu()
     private var workspace: WorkspaceWindow?
     private var previousApp: NSRunningApplication?
     private let input = Pane("Input", detail: "", editable: true)
@@ -289,6 +350,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var captured = false
     private var clipboardError: String?
     private var keyMonitor: Any?
+    #if !BASELINE_WORKSPACE
+    private var motion: MotionLab?
+    #endif
     private var isDev: Bool { Bundle.main.bundleIdentifier == "com.samplenull.chatrun.dev" }
     private var appTitle: String { isDev ? "ChatRun Dev" : "ChatRun" }
 
@@ -321,8 +385,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = StatusGlyph.image(dev: isDev)
-        statusItem.button?.toolTip = appTitle
+        statusItem.button?.toolTip = appTitle + " · Click to show workspace; right-click for menu"
         statusItem.button?.setAccessibilityLabel(appTitle)
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(statusItemClicked(_:))
+        _ = statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         hotKey.onCapture = { [weak self] in self?.capture(nil) }
         let saved = UserDefaults.standard.object(forKey: "shortcut") as? Int
         let preferred = saved.flatMap(Shortcut.init(rawValue:)) ?? (isDev ? .controlOptionCommandR : .optionCommandR)
@@ -359,6 +426,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         menu.addItem(item("Capture Clipboard", #selector(capture(_:))))
         menu.addItem(item("Show Workspace", #selector(resume(_:))))
+        #if !BASELINE_WORKSPACE
+        menu.addItem(.separator())
+        #endif
         menu.addItem(item("Import Alfred Projects…", #selector(importProjects(_:))))
         if !projects.isEmpty {
             let manage = NSMenuItem(title: "Registered Projects", action: nil, keyEquivalent: "")
@@ -372,6 +442,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             manage.submenu = aliases
             menu.addItem(manage)
         }
+        #if !BASELINE_WORKSPACE
+        menu.addItem(.separator())
+        #endif
         let shortcuts = NSMenuItem(title: "Global Shortcut", action: nil, keyEquivalent: "")
         let choices = NSMenu()
         for choice in Shortcut.allCases {
@@ -410,7 +483,21 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         menu.addItem(.separator())
         menu.addItem(item("About \(appTitle)", #selector(showAbout(_:))))
         menu.addItem(item("Quit \(appTitle)", #selector(quit(_:)), key: "q"))
-        statusItem.menu = menu
+        statusMenu = menu
+    }
+
+    @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
+            let menu = statusMenu
+            sender.highlight(true)
+            defer { sender.highlight(false) }
+            let anchor = NSPoint(x: sender.bounds.minX,
+                                 y: sender.isFlipped ? sender.bounds.maxY : sender.bounds.minY)
+            menu.popUp(positioning: nil, at: anchor, in: sender)
+        } else {
+            showWorkspace()
+        }
     }
 
     @objc private func changeFontSize(_ sender: NSMenuItem) {
@@ -556,6 +643,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if window.frame.width < window.minSize.width || window.frame.height < window.minSize.height {
             window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: max(window.frame.width, window.minSize.width), height: max(window.frame.height, window.minSize.height))), display: false)
         }
+        #if !BASELINE_WORKSPACE
+        let lab = MotionLab(input: input.editor, output: output.editor, status: statusSurface)
+        motion = lab
+        output.motion = lab
+        lab.observe(window)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(motionPreferenceChanged),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        lab.onSample = { [weak self] in self?.loadSample() }
+        lastRunLabel.textColor = .secondaryLabelColor
+        #endif
         input.editor.delegate = self
         applyFontSize()
         rebuildHistory()
@@ -588,7 +685,33 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     @objc private func capture(_ sender: Any?) {
         if creating || running || rawCopyInProgress || modalDepth > 0 || workspace?.attachedSheet != nil { showWorkspace(); return }
-        let snapshot = NSPasteboard.general.string(forType: .string)
+        populate(NSPasteboard.general.string(forType: .string))
+    }
+
+    #if !BASELINE_WORKSPACE
+    private func loadSample() {
+        guard !running, !creating, inspection == nil, !rawCopyInProgress, input.editor.string.isEmpty else { return }
+        populate(MotionLab.sample)
+    }
+
+    @objc private func showMotion(_ sender: NSButton) {
+        guard let menu = motion?.menu(sampleAllowed: isDev && !running && !creating && inspection == nil &&
+            !rawCopyInProgress && input.editor.string.isEmpty) else { return }
+        modalDepth += 1
+        defer { modalDepth -= 1 }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -5), in: sender)
+        hideAfterFocusLoss()
+    }
+
+    @objc private func motionPreferenceChanged() {
+        updateStatus()
+        updateElapsedTimer()
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) { updateElapsedTimer() }
+    #endif
+
+    private func populate(_ snapshot: String?) {
         showWorkspace()
         clipboardError = snapshot == nil ? "Clipboard has no readable text." : nil
         input.editor.string = snapshot ?? ""
@@ -993,6 +1116,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let title = NSTextField(labelWithString: "ChatRun")
         title.font = .systemFont(ofSize: 17, weight: .semibold)
         title.setContentCompressionResistancePriority(.required, for: .horizontal)
+        #if !BASELINE_WORKSPACE
+        title.font = .systemFont(ofSize: 15, weight: .semibold)
+        #endif
         let brand = NSStackView(views: [title])
         brand.orientation = .horizontal
         brand.alignment = .centerY
@@ -1000,12 +1126,22 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if isDev {
             let tag = NSTextField(labelWithString: "DEV")
             tag.font = .monospacedSystemFont(ofSize: 10, weight: .semibold)
-            tag.textColor = .secondaryLabelColor
+            tag.textColor = .systemOrange
             brand.addArrangedSubview(tag)
         }
         let space = NSView()
         space.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let actions = NSStackView(views: [captureButton, moreButton, runButton, copyButton, stopButton])
+        #if !BASELINE_WORKSPACE
+        let effects = NSButton(title: "Effects", target: self, action: #selector(showMotion(_:)))
+        effects.image = WorkspaceAppearance.symbol("sparkles")
+        effects.imagePosition = .imageLeading
+        effects.bezelStyle = .rounded
+        effects.isBordered = false
+        effects.contentTintColor = .secondaryLabelColor
+        effects.toolTip = "Compare workspace motion"
+        actions.insertArrangedSubview(effects, at: 0)
+        #endif
         actions.orientation = .horizontal
         actions.alignment = .centerY
         actions.spacing = 10
@@ -1107,6 +1243,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         pending?.cancel()
         revision += 1
         clearResult()
+        output.resetTailFollow()
         running = true
         launchTime = Date()
         input.editor.isEditable = false
@@ -1139,6 +1276,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             if workspace?.isVisible == true { presentError(ContextError(reason)) }
         case .update(let record, let data, let truncated):
             guard running else { return }
+            #if !BASELINE_WORKSPACE
+            let newBatch = record.status == .running && (motion?.wantsBatch == true) && data != currentData
+            #endif
             activeRecord = record
             currentData = data
             currentTruncated = truncated
@@ -1159,9 +1299,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 refreshContext()
                 resetOutputMode()
             }
+            output.streaming = true
+            #if !BASELINE_WORKSPACE
+            output.publishing = newBatch
+            #endif
             if workspace?.isVisible == true { renderCurrentOutput() }
+            output.streaming = false
+            #if !BASELINE_WORKSPACE
+            output.publishing = false
+            #endif
             updateActions()
             updateElapsedTimer()
+            #if !BASELINE_WORKSPACE
+            if !running { motion?.finish(record.status) }
+            #endif
             if !running, workspace?.isVisible == true { focusCopyAction() }
         }
     }
@@ -1198,7 +1349,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 .foregroundColor: NSColor.systemOrange
             ]))
         }
-        output.display(text)
+        output.display(text, duringRun: running || (inspection == nil && currentRecord != nil && !showingCompact))
     }
 
     private func resetOutputMode() {
@@ -1270,14 +1421,37 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             color = .secondaryLabelColor
             symbol = "circle"
         }
+        #if !BASELINE_WORKSPACE
+        if !running, displayedRecord != nil {
+            let value = statusLabel.stringValue as NSString
+            let ink = NSMutableAttributedString(string: statusLabel.stringValue, attributes: [
+                .foregroundColor: NSColor.secondaryLabelColor, .font: statusLabel.font!
+            ])
+            let split = value.range(of: " · ")
+            if split.location != NSNotFound {
+                ink.addAttribute(.foregroundColor, value: NSColor.labelColor,
+                                 range: NSRange(location: 0, length: split.location))
+            }
+            statusLabel.attributedStringValue = ink
+        } else {
+            statusLabel.textColor = color
+        }
+        #else
         statusLabel.textColor = color
+        #endif
         statusLabel.toolTip = statusLabel.stringValue
         if statusSurface.statusColor != color {
             statusSurface.statusColor = color
             statusGlyph.contentTintColor = color
         }
+        #if !BASELINE_WORKSPACE
+        let spin = running && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !spin { statusGlyph.image = WorkspaceAppearance.symbol(symbol, size: 12) }
+        statusGlyph.isHidden = spin
+        #else
         if !running || statusGlyph.image == nil { statusGlyph.image = WorkspaceAppearance.symbol(symbol, size: 12) }
         statusGlyph.isHidden = running
+        #endif
     }
 
     private func durationLabel(_ duration: TimeInterval) -> String {
@@ -1287,11 +1461,24 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func updateElapsedTimer() {
+        #if !BASELINE_WORKSPACE
+        let showing = workspace?.isVisible == true && workspace?.occlusionState.contains(.visible) == true
+        motion?.sync(visible: showing, running: running)
+        let visible = running && showing
+        #else
         let visible = running && workspace?.isVisible == true
+        #endif
+        #if !BASELINE_WORKSPACE
+        let spin = visible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        spinner.isHidden = !spin
+        statusGlyph.isHidden = spin
+        if spin { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        #else
         spinner.isHidden = !visible
         statusGlyph.isHidden = running
+        if visible { spinner.startAnimation(nil) }
+        #endif
         if visible {
-            spinner.startAnimation(nil)
             if elapsedTimer == nil {
                 elapsedTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.updateStatus() }
             }
@@ -1528,6 +1715,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     func applicationWillTerminate(_ notification: Notification) {
         compactTask?.cancel()
         elapsedTimer?.invalidate()
+        #if !BASELINE_WORKSPACE
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        #endif
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
     }
 

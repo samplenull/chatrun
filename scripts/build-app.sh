@@ -20,13 +20,14 @@ NAME=ChatRunDev
 DISPLAY='ChatRun Dev'
 ID=com.samplenull.chatrun.dev
 CONFIG=debug
+ICON_MODE="$MODE"
 if [[ "$MODE" == stable ]]; then
   NAME=ChatRun
   DISPLAY=ChatRun
   ID=com.samplenull.chatrun
   CONFIG=release
 fi
-VERSION=0.2.0
+VERSION=0.3.0
 BUILD="$(git -C "$ROOT" rev-list --count HEAD)"
 COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
 BRANCH="$(git -C "$ROOT" symbolic-ref --quiet --short HEAD || printf detached)"
@@ -105,7 +106,7 @@ PLIST
 /usr/bin/plutil -lint "$APP/Contents/Info.plist"
 ICONSET="$WORK/AppIcon.iconset"
 mkdir "$ICONSET"
-swift "$PACKAGE/Branding/render-icon.swift" "$ICONSET" "$MODE"
+swift "$PACKAGE/Branding/render-icon.swift" "$ICONSET" "$ICON_MODE"
 /usr/bin/iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 # Do not expose the configured certificate name in codesign diagnostics.
 if ! /usr/bin/codesign "${SIGN[@]}" "$APP" >"$WORK/sign.log" 2>&1; then
