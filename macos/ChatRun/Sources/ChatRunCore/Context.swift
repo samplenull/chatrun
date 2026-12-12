@@ -198,7 +198,7 @@ public enum Context {
 
     // This changes Git state only when the UI explicitly confirms the plan.
     public static func createWorktree(project: Project, headers: Headers, destination: String,
-                                      remote: String? = nil) throws -> Target {
+                                      remote: String? = nil, baseRef: String? = nil) throws -> Target {
         guard let branch = headers.branch, let identity = project.common,
               try directory(project.root) == project.root, try common(project.root) == identity else {
             throw ContextError("A registered Git project and explicit Branch are required.")
@@ -231,15 +231,21 @@ public enum Context {
         let (local, _) = try git(project.root, ["show-ref", "--verify", "--quiet", "refs/heads/" + branch])
         var args = ["-C", project.root, "worktree", "add"]
         if let remote {
-            guard local != 0, !remote.isEmpty, !remote.hasPrefix("-") else {
+            guard baseRef == nil, local != 0, !remote.isEmpty, !remote.hasPrefix("-") else {
                 throw ContextError("Tracking branch plan no longer matches Git state.")
             }
             let ref = "refs/remotes/" + remote + "/" + branch
             let (exists, _) = try git(project.root, ["show-ref", "--verify", "--quiet", ref])
             guard exists == 0 else { throw ContextError("Remote-tracking branch is unavailable. Fetch explicitly first.") }
-            args += ["--track", "-b", branch, "--", path, remote + "/" + branch]
+            args += ["--track", "-b", branch, "--", path, ref]
+        } else if let baseRef {
+            guard local != 0, (baseRef.hasPrefix("refs/heads/") || baseRef.hasPrefix("refs/remotes/")),
+                  try branchOptions(project: project, branch: branch).bases.contains(baseRef) else {
+                throw ContextError("Base branch is unavailable or the creation plan changed.")
+            }
+            args += ["--no-track", "-b", branch, "--", path, baseRef]
         } else {
-            guard local == 0 else { throw ContextError("Local branch does not exist. Choose a fetched remote branch or create it explicitly.") }
+            guard local == 0 else { throw ContextError("Local branch does not exist. Choose a fetched remote or an explicit base branch.") }
             args += ["--", path, branch]
         }
         let (code, _) = try command("/usr/bin/git", args, timeout: 120)
@@ -258,6 +264,34 @@ public enum Context {
             let (exists, _) = try git(project.root, ["show-ref", "--verify", "--quiet", "refs/remotes/" + remote + "/" + branch])
             return exists == 0
         }
+    }
+
+    public struct BranchOptions {
+        public let localExists: Bool
+        public let remotes: [String]
+        public let bases: [String]
+    }
+
+    public static func branchOptions(project: Project, branch: String) throws -> BranchOptions {
+        guard let identity = project.common, try directory(project.root) == project.root,
+              try common(project.root) == identity else {
+            throw ContextError("Registered Git repository changed.")
+        }
+        guard !branch.hasPrefix("-"), !branch.hasPrefix("@"),
+              try git(project.root, ["check-ref-format", "--branch", branch]).0 == 0 else {
+            throw ContextError("Invalid literal branch name.")
+        }
+        let local = try git(project.root, ["show-ref", "--verify", "--quiet", "refs/heads/" + branch]).0 == 0
+        if local { return BranchOptions(localExists: true, remotes: [], bases: []) }
+        let remotes = try availableTrackingRemotes(project: project, branch: branch)
+        let (code, raw) = try git(project.root, ["for-each-ref", "--format=%(refname)%09%(symref)", "refs/heads/", "refs/remotes/"])
+        guard code == 0 else { throw ContextError("Cannot discover base branches.") }
+        let bases = raw.split(separator: "\n").compactMap { line -> String? in
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+            guard fields.count == 2, fields[1].isEmpty else { return nil }
+            return String(fields[0])
+        }
+        return BranchOptions(localExists: false, remotes: remotes.sorted(), bases: bases.sorted())
     }
 
     public static func validateScript(_ script: String) throws {
