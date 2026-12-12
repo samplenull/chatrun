@@ -210,7 +210,8 @@
                       "colweight": 0,
                       "rowweight": 0
                     }
-                  }
+                  },
+                  "tooltip": "Choose context; register an unknown Project name with this folder"
                 },
                 {
                   "type": "picker",
@@ -301,19 +302,44 @@
               }
             },
             {
-              "type": "label",
-              "id": "context",
-              "text": "Choose a working directory",
-              "font": {
-                "size": 12,
-                "weight": "regular"
-              },
-              "colour": "#9BAFC7",
-              "linebreak": "truncatemiddle",
-              "selectable": true,
+              "type": "view",
+              "layout": "inline",
+              "direction": "vertical",
+              "spacing": 3,
               "constraints": {
                 "region": "centre"
-              }
+              },
+              "components": [
+                {
+                  "type": "label",
+                  "id": "context",
+                  "text": "Choose a working directory",
+                  "font": {
+                    "size": 12,
+                    "weight": "regular"
+                  },
+                  "colour": "#9BAFC7",
+                  "linebreak": "truncatemiddle",
+                  "selectable": true,
+                  "constraints": {
+                    "position": "fit"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "context_warning",
+                  "text": "",
+                  "colour": "systemOrangeColor",
+                  "font": {
+                    "size": 12,
+                    "weight": "medium"
+                  },
+                  "hidden": true,
+                  "constraints": {
+                    "position": "fit"
+                  }
+                }
+              ]
             }
           ],
           "constraints": {
@@ -509,7 +535,8 @@
                           "colweight": 0,
                           "rowweight": 0
                         }
-                      }
+                      },
+                      "enabled": false
                     }
                   ],
                   "constraints": {
