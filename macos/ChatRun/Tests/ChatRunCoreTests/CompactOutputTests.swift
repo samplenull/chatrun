@@ -1,0 +1,173 @@
+import Foundation
+import XCTest
+@testable import ChatRunCore
+
+final class CompactOutputTests: XCTestCase {
+    private let research = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("research/foundation")
+
+    private func compact(_ text: String) throws -> String {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data(text.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        return try CompactOutput(file: url, runID: UUID()).text
+    }
+
+    func testSuppliedLabelsAndEvidence() throws {
+        struct Labels: Decodable {
+            struct Fact: Decodable { let anyOfLineNumbers: [Int] }
+            struct Fixture: Decodable {
+                let file: String
+                let lineCount: Int
+                let critical: [Fact]
+                let useful: [Fact]
+            }
+            let fixtures: [Fixture]
+        }
+        let folder = research.appendingPathComponent("fixtures")
+        let data = try Data(contentsOf: folder.appendingPathComponent("expected.json"))
+        let labels = try JSONDecoder().decode(Labels.self, from: data)
+        for fixture in labels.fixtures {
+            let file = folder.appendingPathComponent(fixture.file)
+            let raw = try Data(contentsOf: file)
+            let lines = OutputText.plain(raw).components(separatedBy: "\n")
+            let result = try CompactOutput(file: file, runID: UUID()).text
+            XCTAssertTrue(result.contains("of \(fixture.lineCount) lines"))
+            XCTAssertLessThan(result.utf8.count, raw.count)
+            let selected = Set(result.components(separatedBy: "\n"))
+            for fact in fixture.critical + fixture.useful {
+                XCTAssertTrue(fact.anyOfLineNumbers.contains { selected.contains("\($0): \(lines[$0 - 1])") },
+                              "\(fixture.file) missing \(fact.anyOfLineNumbers)")
+            }
+            XCTAssertEqual(try Data(contentsOf: file), raw)
+        }
+    }
+
+    func testSwiftTestingAndInterleavedSimulatorResults() throws {
+        let url = research.appendingPathComponent("followup/swift-testing.log")
+        let swift = try String(contentsOf: url, encoding: .utf8)
+        let parallel = """
+        Test case 'Cart.testPay()' failed on 'Clone 1 of iPhone 16'
+        Test case 'Cart.testPay()' passed on 'Clone 2 of iPhone 16'
+        Test session results, code coverage, and logs:
+            /tmp/Cart.xcresult
+        ** TEST FAILED **
+        """
+        let result = try compact(swift + parallel + "\n" + noisyBuild)
+        for needle in ["Executed 0 tests", "argument code → \"fr\" at Probe.swift:4:5", "→ false",
+                       "Test run with 2 tests", "ProbeTests (Swift Testing)", "Clone 1", "Clone 2",
+                       "Cart.xcresult", "** TEST FAILED **"] {
+            XCTAssertTrue(result.contains(needle), needle)
+        }
+    }
+
+    // Multiple changing fields prevent accidental coverage by simple counter folding.
+    private var noisyBuild: String {
+        (0..<5000).map { "SwiftCompile File\($0).swift arm64 target \($0 % 3) " + String(repeating: "x", count: 80) + "\n" }.joined()
+    }
+
+    func testWholeLogAndReportIdentity() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try RunStore(directory: root)
+        let target = try Context.inspect(root.path)
+        var record = try store.create(script: "echo example", target: target, project: nil)
+        record.status = .failed
+        record.error = "runner detail"
+        record.exitCode = 65
+        let diagnostic = """
+        Undefined symbols for architecture arm64:
+          "_loadCache", referenced from:
+            bootstrap in Main.o
+        ld: symbol(s) not found for architecture arm64
+        Model.swift:8: error: missing symbol
+            account.refresh()
+            ^~~~~~~
+        """
+        let raw = Data((noisyBuild + diagnostic + "\n" + noisyBuild + "** BUILD FAILED **").utf8)
+        let file = store.logURL(record.id)
+        try raw.write(to: file)
+        let compact = try CompactOutput(file: file, runID: record.id)
+        let standard = try store.report(record)
+        let report = try store.report(record, compact: compact)
+        XCTAssertTrue(standard.contains("Earlier output omitted"))
+        XCTAssertFalse(standard.contains("_loadCache"))
+        XCTAssertTrue(report.hasSuffix("[output]\n" + compact.text))
+        XCTAssertEqual(report.components(separatedBy: "[output]\n").first, standard.components(separatedBy: "[output]\n").first)
+        XCTAssertTrue(report.contains("[status] failed\n[exit code] 65\n[runner error] runner detail"))
+        XCTAssertTrue(report.contains("[script]\necho example"))
+        XCTAssertTrue(report.contains("omitted]"))
+        XCTAssertTrue(report.contains("5001: Undefined symbols"))
+        XCTAssertTrue(report.contains("** BUILD FAILED **"))
+        for line in diagnostic.components(separatedBy: "\n") { XCTAssertTrue(report.contains(line), line) }
+        XCTAssertLessThan(compact.text.utf8.count, RunStore.previewLimit)
+        XCTAssertEqual(try store.rawOutput(record.id), raw)
+        let other = try store.create(script: "other", target: target, project: nil)
+        XCTAssertThrowsError(try store.report(other, compact: compact))
+    }
+
+    func testConservativeCountersAndIdenticalWarnings() throws {
+        let probes = (1...500).map { "probe \($0) returned HTTP \($0 == 340 ? 503 : 200)" }
+        let warnings = Array(repeating: "warning: cache worker 17", count: 80) + ["warning: cache worker 18"]
+        let result = try compact((probes + warnings).joined(separator: "\n"))
+        XCTAssertTrue(result.contains("340: probe 340 returned HTTP 503"))
+        XCTAssertTrue(result.contains("501–580 ×80: warning: cache worker 17"))
+        XCTAssertTrue(result.contains("581: warning: cache worker 18"))
+        XCTAssertTrue(result.contains("339: probe 339"))
+        XCTAssertTrue(result.contains("341: probe 341"))
+        XCTAssertLessThan(result.utf8.count, 1000)
+    }
+
+    func testWarningFloodDoesNotDisplaceMidBuildFailureOrSummary() throws {
+        let warnings = (0..<800).map { "File\($0).swift:5: warning: unused value" }
+        let problem = [
+            "[18/90] Compiling Profile.swift",
+            "[19/90] error: signing failed for Widget",
+            "    No matching profile",
+            "    ^",
+            "** ARCHIVE FAILED **"
+        ]
+        let result = try compact((warnings + problem + warnings).joined(separator: "\n"))
+        XCTAssertTrue(result.contains("selected excerpts"))
+        for line in problem { XCTAssertTrue(result.contains(line), line) }
+        XCTAssertTrue(result.contains("File0.swift"))
+        XCTAssertTrue(result.contains("File799.swift"))
+    }
+
+    func testOnlyConsecutiveRunsFoldAndNumbersCanChangeWidth() throws {
+        let sequence = (93...105).map { "archiving artifact \(String(format: "%02d", $0))" }
+        let progress = (1...10).map { "[\($0)/10] Compiling File\($0).swift" }
+        let result = try compact((sequence + ["notice", "interlude", "notice"] + progress).joined(separator: "\r"))
+        XCTAssertTrue(result.contains("1: archiving artifact 93\n[lines 2–12 omitted]\n13: archiving artifact 105"))
+        XCTAssertTrue(result.contains("14: notice\n15: interlude\n16: notice"))
+        XCTAssertTrue(result.contains("[lines 18–25 omitted]"))
+    }
+
+    func testControlAndUTF8BoundariesAndLongLine() throws {
+        let chunk = 64 * 1024
+        let osc = "\u{1b}]52;hidden\n" + String(repeating: "x", count: chunk) + "\u{1b}\\"
+        let text = String(repeating: "a", count: chunk - 1) + osc + "TAIL\r\n\u{1b}[31merror: café 🥑\u{1b}[0m\rnext"
+        let result = try compact(text)
+        XCTAssertFalse(result.contains("hidden"))
+        XCTAssertFalse(result.contains("\u{1b}"))
+        XCTAssertTrue(result.contains("middle of line omitted"))
+        XCTAssertTrue(result.contains("TAIL\n2: error: café 🥑\n3: next"))
+        let split = String(repeating: "\u{0}", count: chunk - 1) + "🥑\r\nend"
+        XCTAssertTrue(try compact(split).contains("1: 🥑\n2: end"))
+    }
+
+    func testCancellationAndMissingFile() async throws {
+        let file = research.appendingPathComponent("fixtures/build-install-success.log")
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try CompactOutput(file: file, runID: UUID())
+        }
+        do {
+            _ = try await task.value
+            XCTFail("Cancelled read completed")
+        } catch is CancellationError {}
+        XCTAssertThrowsError(try CompactOutput(file: file.appendingPathComponent("absent"), runID: UUID()))
+    }
+}

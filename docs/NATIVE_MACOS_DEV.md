@@ -73,31 +73,33 @@ including attempts by its own installer.
   menu without consuming editor width. Context and the last-run hint are
   separated in the footer. No continuous timer/spinner while hidden or idle.
 
-## Experimental Highlights
+## Compact reports
 
-Enable **Analyze Long Output (Local AI)** in the menu bar. It is off by
-default and runs only after completion, for output of at least 100 lines
-or 8 KiB. The Output / Highlights selector does not change the original
-output or the default report copied by Copy & Close.
+For completed runs with at least 4 KiB or 40 line breaks in the preview,
+the output header offers **Output / Compact**, including in History.
+Each run opens in Output. Copy & Close copies the usual report with its
+64 KiB preview. Select Compact to read the full saved file in the background.
+Inspect the numbered evidence, then use **Copy Compact & Close** or
+Cmd+Shift+Return to copy that exact body with the saved script, working
+directory, Git branch, status, exit code and any runner error. Switching
+back to Output cancels a pending scan. Copy Raw Output and Reveal Full Log
+in Finder remain available in More.
 
-Rules retain conventional errors, warnings, relevant nearby lines,
-test/build summaries and the failure tail. On macOS 26+ with the
-Foundation Models framework available at build time and the on-device
-system model ready at runtime, the model can select additional line
-numbers from bounded candidate chunks. The display is reconstructed
-from the original sanitized log lines; generated prose and invalid
-line IDs are never used. No tools, network requests or command execution
-are provided to the model. Log contents are untrusted input.
+Compact is deterministic and runs on demand. It replaces the experimental
+local model and requires no Apple Intelligence setup. Numbers refer to
+sanitized lines. Consecutive identical lines use a range and repetition
+count. Routine build/test progress and runs of ten or more rows differing
+only by a single incrementing number keep the endpoints. Gaps show the
+omitted ranges. Treat the result as an excerpt, especially for tabular data,
+parallel tasks or unfamiliar tools.
 
-Model failure or unavailability leaves the rule-based findings usable.
-Partial model coverage is labeled. Analysis reads the saved raw log
-rather than only the 64 KiB display tail, up to an experimental 512 KiB
-limit. Larger logs are explicitly skipped. At most eight small model
-requests per run are allowed. Analysis is asynchronous and can be
-cancelled when changing runs or disabling the option; ordinary copying
-never waits for it. Highlights are a potentially incomplete extract,
-not a substitute for the raw log. Model quality and local availability
-require testing on an Apple Intelligence-capable Mac.
+The scanner reads 64 KiB chunks, preserving UTF-8 and terminal escape state.
+It clips the middle of individual lines over 8 KiB with an explicit marker.
+When folded rows exceed an estimated 16 KiB, it keeps the beginning and
+end plus bounded early and recent samples of diagnostics, their context,
+and outcomes. The 16 KiB threshold selects this strategy, not a clipboard
+size limit. Dense diagnostics can exceed the samples. The full file stays
+available on disk. Only the runner determines execution status.
 
 ## Execution and data
 

@@ -241,13 +241,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let contextGlyph = NSImageView()
     private let historyButton = NSButton(title: "History", target: nil, action: nil)
     private let statusLabel = NSTextField(labelWithString: "Ready")
-    private let outputMode = NSSegmentedControl(labels: ["Output", "Highlights"], trackingMode: .selectOne, target: nil, action: nil)
-    private var analyzeLongOutput = UserDefaults.standard.bool(forKey: "analyzeLongOutput")
-    private var analysisTask: Task<Void, Never>?
-    private var analysisGeneration = UUID()
-    private var analysisID: UUID?
-    private var analysisResult: LocalLogAnalysis.Result?
-    private var analysisPending = false
+    private let outputMode = NSSegmentedControl(labels: ["Output", "Compact"], trackingMode: .selectOne, target: nil, action: nil)
+    private var compactTask: Task<Void, Never>?
+    private var compactOutput: CompactOutput?
+    private var offersCompact = false
+    private var showingCompact: Bool { outputMode.selectedSegment == 1 }
     private let spinner = NSProgressIndicator()
     private var runStore: RunStore?
     private var runner: ShellRunner?
@@ -404,9 +402,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         fontItem.submenu = sizes
         menu.addItem(fontItem)
-        let analysis = item("Analyze Long Output (Local AI)", #selector(toggleLogAnalysis(_:)))
-        analysis.state = analyzeLongOutput ? .on : .off
-        menu.addItem(analysis)
         if shortcut == nil {
             let message = NSMenuItem(title: "Shortcut unavailable", action: nil, keyEquivalent: "")
             message.isEnabled = false
@@ -949,9 +944,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         outputMode.selectedSegment = 0
         outputMode.target = self
         outputMode.action = #selector(changeOutputMode(_:))
-        outputMode.isHidden = !analyzeLongOutput
+        outputMode.isHidden = true
         outputMode.setEnabled(false, forSegment: 1)
-        outputMode.setAccessibilityLabel("Output or extracted log highlights")
+        outputMode.setAccessibilityLabel("Output and report format")
+        outputMode.setToolTip("Show the original preview and copy the standard report", forSegment: 0)
+        outputMode.setToolTip("Scan the saved log and copy a compact report with numbered excerpts", forSegment: 1)
         stopButton.isHidden = true
         copyButton.isHidden = true
         statusLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
@@ -1054,12 +1051,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         runButton.isEnabled = canRun
         let hasResult = displayedRecord.map { !$0.status.active } ?? false
         let canCopy = hasResult && runStore != nil && !running && !creating && !rawCopyInProgress
-        copyButton.isEnabled = canCopy
+        copyButton.title = showingCompact ? "Copy Compact & Close" : "Copy & Close"
+        copyButton.toolTip = showingCompact ? "Copy compact report and close (⌘⇧↩)" : "Copy report and close (⌘⇧↩)"
+        copyButton.isEnabled = canCopy && (!showingCompact || compactOutput?.runID == displayedRecord?.id)
         historyButton.isEnabled = !running && !creating && !rawCopyInProgress && !records.isEmpty
         chooseButton.isHidden = running || creating || inspection != nil || !chooseButton.isEnabled
         createButton.isHidden = running || creating || inspection != nil || !createButton.isEnabled
-        outputMode.isHidden = !analyzeLongOutput || running || displayedRecord == nil
-        outputMode.setEnabled(!running && displayedRecord != nil && analyzeLongOutput, forSegment: 1)
+        outputMode.isHidden = !hasResult || !offersCompact || running
+        outputMode.isEnabled = canCopy
+        outputMode.setEnabled(canCopy && offersCompact, forSegment: 1)
         stopButton.isHidden = !running
         stopButton.isEnabled = running && activeRecord?.status != .cancelling
         captureButton.isHidden = running
@@ -1157,7 +1157,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     .compactMap { $0 }.joined(separator: "  ·  ")
                 footer.toolTip = footer.stringValue
                 refreshContext()
-                refreshLogAnalysis()
+                resetOutputMode()
             }
             if workspace?.isVisible == true { renderCurrentOutput() }
             updateActions()
@@ -1172,9 +1172,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func clearResult() {
-        resetLogAnalysis()
         historyHint = nil
         currentRecord = nil
+        resetOutputMode()
         activeRecord = nil
         currentData = Data()
         currentTruncated = false
@@ -1183,24 +1183,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func renderCurrentOutput() {
-        if outputMode.selectedSegment == 1, analyzeLongOutput, let record = displayedRecord, !running {
-            let content: String
-            if analysisID == record.id, let result = analysisResult {
-                content = result.text
-            } else if analysisPending {
-                content = "Analyzing saved output locally…\n\nFull Output and Copy & Close remain available."
-            } else {
-                content = "No highlights available."
-            }
-            output.display(NSAttributedString(string: content, attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular),
-                .foregroundColor: NSColor.labelColor
-            ]))
-            return
+        let text: NSMutableAttributedString
+        if showingCompact {
+            let content = compactOutput?.text ?? "Reading saved output…"
+            text = OutputAppearance.compact(content, fontSize: CGFloat(fontSize))
+        } else {
+            let data = inspection == nil ? currentData : inspectionData
+            let truncated = inspection == nil ? currentTruncated : inspectionTruncated
+            text = NSMutableAttributedString(attributedString: OutputAppearance.attributed(data, truncated: truncated, fontSize: CGFloat(fontSize)))
         }
-        let data = inspection == nil ? currentData : inspectionData
-        let truncated = inspection == nil ? currentTruncated : inspectionTruncated
-        let text = NSMutableAttributedString(attributedString: OutputAppearance.attributed(data, truncated: truncated, fontSize: CGFloat(fontSize)))
         if !running, let error = displayedRecord?.error {
             text.append(NSAttributedString(string: "\n[runner error] " + error, attributes: [
                 .font: NSFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular),
@@ -1210,56 +1201,45 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         output.display(text)
     }
 
-    @objc private func toggleLogAnalysis(_ sender: Any?) {
-        analyzeLongOutput.toggle()
-        UserDefaults.standard.set(analyzeLongOutput, forKey: "analyzeLongOutput")
-        rebuildMenu()
-        if analyzeLongOutput { refreshLogAnalysis() } else { resetLogAnalysis() }
-        updateActions()
-        if workspace != nil { renderCurrentOutput() }
+    private func resetOutputMode() {
+        compactTask?.cancel()
+        compactTask = nil
+        compactOutput = nil
+        outputMode.selectedSegment = 0
+        let data = inspection == nil ? currentData : inspectionData
+        offersCompact = displayedRecord != nil && (data.count >= 4096 ||
+            data.lazy.filter { $0 == 10 || $0 == 13 }.prefix(40).count == 40)
     }
 
     @objc private func changeOutputMode(_ sender: NSSegmentedControl) {
-        completionFocus = false
+        guard let record = displayedRecord, let store = runStore else { return }
+        compactTask?.cancel()
+        compactTask = nil
+        updateActions()
         renderCurrentOutput()
-    }
-
-    private func resetLogAnalysis() {
-        analysisTask?.cancel()
-        analysisTask = nil
-        analysisGeneration = UUID()
-        analysisID = nil
-        analysisResult = nil
-        analysisPending = false
-        outputMode.selectedSegment = 0
-    }
-
-    private func refreshLogAnalysis() {
-        resetLogAnalysis()
-        guard analyzeLongOutput, !running, let record = displayedRecord,
-              let store = runStore else { return }
-        let data = inspection == nil ? currentData : inspectionData
-        // Avoid starting the task for ordinary short output.
-        let lineCount = data.reduce(0) { $1 == 10 || $1 == 13 ? $0 + 1 : $0 }
-        guard data.count >= LogHighlights.minimumBytes || lineCount >= LogHighlights.minimumLines else {
-            analysisID = record.id
-            analysisResult = LocalLogAnalysis.Result(text: "Short output — no analysis needed.", source: "Skipped")
+        if !showingCompact {
+            output.editor.scrollToEndOfDocument(nil)
             return
         }
+        output.editor.scrollToBeginningOfDocument(nil)
+        guard compactOutput == nil else { return }
         let file = store.logURL(record.id)
-        let failed = record.status != .succeeded
-        let token = analysisGeneration
-        analysisID = record.id
-        analysisPending = true
-        analysisTask = Task { @MainActor [weak self] in
-            let result = await LocalLogAnalysis.analyze(file: file, failed: failed)
-            guard let self, !Task.isCancelled, self.analysisGeneration == token,
-                  self.displayedRecord?.id == record.id, self.analyzeLongOutput else { return }
-            self.analysisResult = result
-            self.analysisPending = false
-            self.analysisTask = nil
-            if self.workspace?.isVisible == true, self.outputMode.selectedSegment == 1 {
+        compactTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let result = Result { try CompactOutput(file: file, runID: record.id) }
+            guard let self else { return }
+            await MainActor.run {
+                guard !Task.isCancelled, self.showingCompact,
+                      self.displayedRecord?.id == record.id else { return }
+                self.compactTask = nil
+                switch result {
+                case .success(let compact): self.compactOutput = compact
+                case .failure(let error):
+                    self.outputMode.selectedSegment = 0
+                    self.presentError(error)
+                }
+                self.updateActions()
                 self.renderCurrentOutput()
+                if self.showingCompact { self.output.editor.scrollToBeginningOfDocument(nil) }
             }
         }
     }
@@ -1398,7 +1378,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     self.footer.stringValue = ["Viewing saved run", record.project, record.target.branch, record.target.path, record.error]
                         .compactMap { $0 }.joined(separator: "  ·  ")
                     self.footer.toolTip = self.footer.stringValue
-                    self.refreshLogAnalysis()
+                    self.resetOutputMode()
                     self.renderCurrentOutput()
                     self.updateActions()
                 case .failure(let error):
@@ -1420,7 +1400,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         input.editor.isEditable = true
         completionFocus = currentRecord != nil
         rebuildHistory()
-        refreshLogAnalysis()
+        resetOutputMode()
         renderCurrentOutput()
         refreshContext()
         workspace?.makeFirstResponder(input.editor)
@@ -1428,12 +1408,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     @objc private func copyAndClose(_ sender: Any?) {
         guard copyButton.isEnabled, let record = displayedRecord, let store = runStore else { return }
+        let compact = showingCompact ? compactOutput : nil
+        guard !showingCompact || compact?.runID == record.id else { return }
         let historical = inspection != nil
         rawCopyInProgress = true
         input.editor.isEditable = false
         updateActions()
         contextQueue.async {
-            let result = Result { try store.report(record) }
+            let result = Result { try store.report(record, compact: compact) }
             DispatchQueue.main.async {
                 self.rawCopyInProgress = false
                 self.input.editor.isEditable = self.inspection == nil
@@ -1544,7 +1526,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        analysisTask?.cancel()
+        compactTask?.cancel()
         elapsedTimer?.invalidate()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
     }

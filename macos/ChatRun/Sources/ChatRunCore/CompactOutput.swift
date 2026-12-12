@@ -1,0 +1,264 @@
+import Foundation
+
+/// The same immutable, sanitized excerpt is shown in Compact and put into the report.
+public struct CompactOutput: Sendable {
+    public let runID: UUID
+    public let text: String
+
+    public init(file: URL, runID: UUID) throws {
+        self.runID = runID
+        let file = try FileHandle(forReadingFrom: file)
+        defer { try? file.close() }
+        var scanner = OutputText.Scanner()
+        var builder = Builder()
+        var line = [UInt8]()
+        var clipped = false
+        while true {
+            try Task.checkCancellation()
+            guard let data = try file.read(upToCount: 64 * 1024), !data.isEmpty else { break }
+            scanner.consume(data) { byte in
+                if byte == 10 {
+                    builder.append(line, clipped: clipped)
+                    line.removeAll(keepingCapacity: true)
+                    clipped = false
+                } else {
+                    // Keep both ends even for a single multi-megabyte line.
+                    if line.count == 8192 {
+                        line.removeSubrange(2048..<6144)
+                        clipped = true
+                    }
+                    line.append(byte)
+                }
+            }
+        }
+        if !line.isEmpty { builder.append(line, clipped: clipped) }
+        text = builder.finish()
+    }
+}
+
+private enum Kind {
+    case problem, warning, outcome, progress, other
+
+    // Diagnose before suppressing progress. A build phase and the enclosing
+    // script can have different outcomes, so these matches never set run status.
+    private static let problemPattern = try! NSRegularExpression(pattern:
+        #"(?i)\b(?:error|fatal|panic|exception|traceback|conflict|failed|crash|timeout|aborted|denied|SQLSTATE)\b|^\s*(?:✘|FAIL(?:URES)?\b|There (?:was|were) \d+ failures?|Undefined symbols|ld:|Problem \d+|Dependencies could not be resolved|Your requirements could not be resolved|Migrating:|Dockerfile:|Process terminated|The following build commands)|\b\w+(?:Error|Exception):"#)
+    private static let warningPattern = try! NSRegularExpression(pattern: #"(?i)\bwarning\b"#)
+    private static let outcomePattern = try! NSRegularExpression(pattern:
+        #"(?i)^\s*(?:\*\* |[✔✘] Test run |Executed \d+ tests?|Tests?:|Test session results|Build (?:complete|succeeded)|(?:Installed|Built|Signing|Version|Git):|Fast-forward|Already up to date|HEAD is now at|Preparing worktree|\[[^]]+ [0-9a-f]{7,64}\]|[0-9a-f]{7,64}\.\.[0-9a-f]{7,64}\s+.* -> |Transaction rolled back|Recovered after )|\b\d+ (?:tests? passed|passed|warnings?|errors?)\b"#)
+    private static let progressPattern = try! NSRegularExpression(pattern:
+        #"^(?:\[\s*\d+\s*[/／]\s*\d+\s*\](?: Compiling (?:module \d+|[\w./-]+\.swift)| [\w.-]+-product)?|\[Planning deferred tasks\]|Test Case '.+' (?:started\.|passed \([0-9.,]+ seconds\)\.))$"#)
+
+    init(_ text: String) {
+        let range = NSRange(location: 0, length: text.utf16.count)
+        if Self.problemPattern.firstMatch(in: text, range: range) != nil { self = .problem }
+        else if Self.warningPattern.firstMatch(in: text, range: range) != nil { self = .warning }
+        else if Self.outcomePattern.firstMatch(in: text, range: range) != nil { self = .outcome }
+        else if Self.progressPattern.firstMatch(in: text, range: range) != nil { self = .progress }
+        else { self = .other }
+    }
+}
+
+private struct Row {
+    let id: Int
+    let text: String
+    let kind: Kind
+    var end: Int
+    var cost: Int { text.utf8.count + 32 }
+
+    init(_ id: Int, _ text: String, kind: Kind) {
+        self.id = id
+        self.end = id
+        self.text = text
+        self.kind = kind
+    }
+}
+
+/// A run can vary in one decimal field only. A change elsewhere (for
+/// example HTTP 200 becoming 503) immediately breaks the run.
+private struct Counter {
+    let prefix: String
+    let suffix: String
+    let width: Int
+    let start: Int
+
+    static func find(_ first: String, _ second: String) -> Counter? {
+        let left = first.utf8
+        let right = second.utf8
+        var index = left.startIndex
+        var other = right.startIndex
+        while index < left.endIndex && other < right.endIndex && left[index] == right[other] {
+            left.formIndex(after: &index)
+            right.formIndex(after: &other)
+        }
+        while index > left.startIndex && (48...57).contains(left[left.index(before: index)]) {
+            left.formIndex(before: &index)
+        }
+        let digits = left[index...].prefix(while: { (48...57).contains($0) })
+        guard !digits.isEmpty, digits.count <= 9, let start = Int(String(decoding: digits, as: UTF8.self)) else { return nil }
+        let counter = Counter(prefix: String(decoding: left[..<index], as: UTF8.self),
+                              suffix: String(decoding: left[digits.endIndex...], as: UTF8.self),
+                              width: digits.count, start: start)
+        return counter.matches(second, offset: 1) ? counter : nil
+    }
+
+    func matches(_ text: String, offset: Int) -> Bool {
+        let number = String(start + offset)
+        let padded = String(repeating: "0", count: max(0, width - number.count)) + number
+        return text.utf8.elementsEqual((prefix + padded + suffix).utf8)
+    }
+}
+
+private struct Builder {
+    private var count = 0
+    private var pending = [Row]()
+    private var counter: Counter?
+    private var excerpt = Excerpt()
+    private var clippedLines = 0
+
+    mutating func append(_ bytes: [UInt8], clipped: Bool) {
+        count += 1
+        let text: String
+        if clipped {
+            clippedLines += 1
+            // Do not cut a UTF-8 scalar at either edge of the gap.
+            var left = 2048
+            var right = bytes.count - 2048
+            while left > 0 && bytes[left] & 0xc0 == 0x80 { left -= 1 }
+            while right < bytes.count && bytes[right] & 0xc0 == 0x80 { right += 1 }
+            text = String(decoding: bytes[..<left], as: UTF8.self)
+                + " [… middle of line omitted …] " + String(decoding: bytes[right...], as: UTF8.self)
+            flush()
+            excerpt.add(Row(count, text, kind: .problem))
+            return
+        }
+        text = String(decoding: bytes, as: UTF8.self)
+        let kind: Kind
+        if let first = pending.first, counter == nil, first.text.utf8.elementsEqual(text.utf8) {
+            kind = first.kind
+        } else if let counter, let first = pending.first, counter.matches(text, offset: count - first.id) {
+            kind = .other
+        } else {
+            kind = Kind(text)
+            if pending.count == 1, let first = pending.first, first.kind == .other, kind == .other {
+                counter = Counter.find(first.text, text)
+                if counter == nil { flush() }
+            } else if kind != .progress || pending.first?.kind != .progress {
+                flush()
+            }
+        }
+        // Once a run qualifies, keep replacing the last endpoint.
+        if pending.count == 10 { pending.removeLast() }
+        pending.append(Row(count, text, kind: kind))
+    }
+
+    private mutating func flush() {
+        guard var first = pending.first, let last = pending.last else { return }
+        let length = last.id - first.id + 1
+        if (first.kind == .progress && length >= 4) || (counter != nil && length >= 10) {
+            excerpt.add(first)
+            excerpt.add(last)
+        } else if length > 1 && first.text.utf8.elementsEqual(last.text.utf8) && counter == nil && first.kind != .progress {
+            first.end = last.id
+            excerpt.add(first)
+        } else {
+            for row in pending { excerpt.add(row) }
+        }
+        counter = nil
+        pending.removeAll(keepingCapacity: true)
+    }
+
+    mutating func finish() -> String {
+        flush()
+        return excerpt.render(total: count, clipped: clippedLines)
+    }
+}
+
+// Bound retained text independently of file size. Keep early and recent
+// evidence separately, so a warning flood can't evict the entire failure.
+private struct Sample {
+    private var first = [Row]()
+    private var recent = [Row]()
+    private var firstBytes = 0
+    private var recentBytes = 0
+    private var lastID = 0
+
+    mutating func add(_ row: Row) {
+        guard row.id > lastID else { return }
+        lastID = row.id
+        if firstBytes < 8192 {
+            first.append(row)
+            firstBytes += row.cost
+        } else {
+            recent.append(row)
+            recentBytes += row.cost
+            while recentBytes > 8192 && recent.count > 1 {
+                recentBytes -= recent.removeFirst().cost
+            }
+        }
+    }
+
+    var rows: [Row] { first + recent }
+}
+
+private struct Excerpt {
+    private var folded = [Row]()
+    private var bytes = 0
+    private var head = [Row]()
+    private var tail = [Row]()
+    private var diagnostics = Sample()
+    private var warnings = Sample()
+    private var outcomes = Sample()
+    private var following = 0
+    private var warningContext = 0
+    private var isExcerpt: Bool { bytes > 16 * 1024 }
+
+    mutating func add(_ row: Row) {
+        if !isExcerpt {
+            bytes += row.cost
+            if isExcerpt { folded.removeAll() }
+            else { folded.append(row) }
+        }
+        if head.count < 3 { head.append(row) }
+        if row.kind == .problem {
+            for previous in tail.suffix(5) { diagnostics.add(previous) }
+            following = 10
+        }
+        if following > 0 {
+            diagnostics.add(row)
+            following -= 1
+        }
+        if row.kind == .warning {
+            for previous in tail.suffix(2) { warnings.add(previous) }
+            warningContext = 16
+        }
+        if warningContext > 0 {
+            warnings.add(row)
+            warningContext -= 1
+        }
+        if row.kind == .outcome { outcomes.add(row) }
+        tail.append(row)
+        if tail.count > 12 { tail.removeFirst() }
+    }
+
+    func render(total: Int, clipped: Int) -> String {
+        var rows = folded
+        if isExcerpt {
+            var selected = [Int: Row]()
+            for row in head + diagnostics.rows + warnings.rows + outcomes.rows + tail { selected[row.id] = row }
+            rows = selected.values.sorted { $0.id < $1.id }
+        }
+        var body = [String]()
+        var previous = 0
+        for row in rows {
+            if row.id > previous + 1 { body.append("[lines \(previous + 1)–\(row.id - 1) omitted]") }
+            let label = row.id == row.end ? "\(row.id)" : "\(row.id)–\(row.end) ×\(row.end - row.id + 1)"
+            body.append("\(label): \(row.text)")
+            previous = row.end
+        }
+        let mode = isExcerpt ? "selected excerpts" : "folded output"
+        let clipping = clipped == 0 ? "" : " · \(clipped) long lines clipped"
+        let header = "[Compact · \(mode) · \(rows.count) shown of \(total) lines\(clipping) · full log saved locally]"
+        return ([header] + body).joined(separator: "\n")
+    }
+}
