@@ -2,7 +2,7 @@
 
 A native Alfred 6 workflow for quickly running a copied shell snippet in a chosen working directory and returning its result without opening a terminal.
 
-**Status: v0.1.7 experimental.** The runner and native UI are in development; the first local Alfred import and lifecycle tests are required before relying on it for data-changing commands.
+**Status: v0.1.8 experimental.** The runner and native UI are in development; the first local Alfred import and lifecycle tests are required before relying on it for data-changing commands.
 
 ## Install from source
 
@@ -39,7 +39,7 @@ Project names are matched case-insensitively against an explicitly registered lo
 
 Header values are literal, not evaluated as shell. Only leading comments are parsed, duplicates/empty headers are rejected, and Branch/Worktree require Project. The target is checked again at Run, and the worker checks the resolved path, Git common directory and actual branch before launching. This protects against accidental context errors; it is not a sandbox or a guarantee against concurrent Git changes after the final check or scripts that change directories themselves.
 
-Projects are stored locally in workflow state; nothing is sent to an external service. A new capture does not append to previous input. Empty/invalid clipboard input does not replace existing input. ChatRun rejects its own reports, plain JSON, recognizable HTML/XML, standalone HTTP(S) URLs and leading Markdown fences. A shell syntax check (`zsh -f -n`) runs on capture and before execution. This is only a format/syntax check, not proof of safety or command validity. An active run cannot be replaced. Unexecuted replaced input can be recovered from `recovered-draft.txt`.
+Projects are stored locally in workflow state; nothing is sent to an external service. A new capture does not append to previous input. Empty clipboard input opens an empty editor. ChatRun warns about its own reports, plain JSON, recognizable HTML/XML, standalone HTTP(S) URLs and leading Markdown fences in the workspace. These format checks are advisory: Run anyway is available when the shell syntax and execution context are valid. A shell syntax check (`zsh -f -n`) runs before execution. This is only a format/syntax check, not proof of safety or command validity. An active run cannot be replaced. Unexecuted replaced input can be recovered from `recovered-draft.txt`.
 
 ## First local smoke test
 
@@ -112,8 +112,12 @@ Focus on a single copied snippet, a visible run, and returning the result. Accum
 
 ### v0.1.6 execution feedback
 
-History selection is in the Input header. Output has a separate large status line, elapsed time and result detail. Stop is red and visible only while the selected run is active; there is no dedicated Stop shortcut. The status glyph advances with the existing half-second pulse, without reloading the output on timer-only updates. Completed runs request focus on Copy & Close; Return is scoped to the Output pane so it does not intercept multiline editor input. The original ⌘⇧↩ shortcut remains available. The Return action is ignored before completion and for stale results. Native focus, Return routing and rendering need verification in Alfred. Capture rejection preserves the existing workspace and shows a notification rather than opening old input.
+History selection is in the Input header. Output has a separate large status line, elapsed time and result detail. Stop is red and visible only while the selected run is active; there is no dedicated Stop shortcut. The status glyph advances with the existing half-second pulse, without reloading the output on timer-only updates. Completed runs request focus on Copy & Close; Return is scoped to the Output pane so it does not intercept multiline editor input. The original ⌘⇧↩ shortcut remains available. The Return action is ignored before completion and for stale results. Native focus, Return routing and rendering need verification in Alfred. As of v0.1.8, capture warnings and ordinary clipboard errors are shown in the workspace instead of a notification.
 
 ### v0.1.7 repeat execution
 
 An identical completed script can be run again immediately. The Input footer shows the most recent completed matching run in the same directory and branch, using relative time, local date and exit code (or terminal status if no exit code is available). This is informational, not a confirmation. One globally active run remains enforced. The previous-run line is refreshed when input/context changes or a run completes.
+
+### v0.1.8 compact workspace
+
+Both panels use matching header and footer heights. Output status shares its heading row, and the elapsed/result detail shares the second row with the Input history hint. The duplicate output path is hidden; the top context bar shows the selected workspace or historical run. All actions use bordered native buttons. The active Stop button sits in the far-right header region with a red accent container. Clipboard capture opens the workspace with the captured text and an advisory format warning or blocking syntax/context error. Empty or unreadable clipboard input cannot expose old executable input as the newly captured snippet.
