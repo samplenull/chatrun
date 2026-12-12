@@ -166,6 +166,58 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(runner.draft(state, str(self.cwd))["text"], "echo not executed")
         self.assertEqual(runner.history(), [])
 
+    def test_session_keeps_executed_input_and_archives_on_copy_close(self):
+        text = "printf 'session result'"
+        ident = self.start(text)["variables"]["view_run"]
+        self.wait(ident)
+        reopened = runner.execute("load", [])
+        self.assertEqual(reopened["update"]["ids"]["editor"]["text"], text)
+        self.assertEqual(reopened["variables"]["view_run"], ident)
+        with patch.object(runner.subprocess, "run", return_value=None):
+            self.assertEqual(runner.execute("copy-close", [ident, ""]), {"finish": {}})
+        fresh = runner.execute("load", [])
+        self.assertEqual(fresh["update"]["ids"]["editor"]["text"], "")
+        self.assertEqual(fresh["variables"]["view_run"], "")
+        self.assertEqual(len(runner.history()), 1)
+        inspected = runner.execute("inspect", [ident])
+        self.assertEqual(inspected["update"]["ids"]["editor"]["text"], text)
+        self.assertFalse(inspected["update"]["ids"]["editor"]["editable"])
+
+    def test_editing_input_does_not_keep_unrelated_output(self):
+        ident = self.start("printf 'first'")["variables"]["view_run"]
+        self.wait(ident)
+        result = runner.execute("autosave", [str(self.cwd), self.revision(), "printf 'second'"])
+        self.assertEqual(result["variables"]["view_run"], "")
+        reopened = runner.execute("load", [])
+        self.assertEqual(reopened["update"]["ids"]["editor"]["text"], "printf 'second'")
+        self.assertEqual(reopened["variables"]["view_run"], "")
+        self.assertEqual(len(runner.history()), 1)
+
+    def test_history_inspection_does_not_replace_current_input(self):
+        ident = self.start("printf 'old'")["variables"]["view_run"]
+        self.wait(ident)
+        runner.execute("new-session", [])
+        runner.execute("autosave", [str(self.cwd), self.revision(), "printf 'new'"])
+        inspected = runner.execute("inspect", [ident])
+        self.assertEqual(inspected["variables"]["inspection"], ident)
+        self.assertEqual(inspected["update"]["ids"]["editor"]["text"], "printf 'old'")
+        current = runner.execute("inspect", [""])
+        self.assertEqual(current["update"]["ids"]["editor"]["text"], "printf 'new'")
+        self.assertEqual(current["variables"]["view_run"], "")
+
+    def test_theme_persists_and_output_is_escaped(self):
+        runner.execute("theme", ["paper", ""])
+        opened = runner.execute("load", [])
+        self.assertEqual(opened["update"]["ids"]["workspace"]["appearance"], "light")
+        self.assertEqual(opened["update"]["ids"]["editor"]["background"], "#FFFFFF")
+        result = runner.output_html('{"key": 42, "html": "<script>alert(1)</script>"}\nERROR',
+                                    runner.THEMES["paper"])
+        self.assertIn('class="key"', result)
+        self.assertIn('class="number"', result)
+        self.assertIn('class="bad"', result)
+        self.assertNotIn("<script>alert(1)</script>", result)
+        self.assertIn("&lt;script&gt;", result)
+
     def test_edited_path_must_be_applied(self):
         with self.assertRaises(runner.UserError):
             runner.execute("start", [str(self.cwd), self.revision(), "echo nope", "", "/tmp"])
