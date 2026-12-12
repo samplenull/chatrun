@@ -194,18 +194,15 @@ def git_branch(cwd):
     return git_context(cwd, "symbolic-ref", "--quiet", "--short", "HEAD").strip()
 
 
-def validate_script(text):
-    """Conservative format and syntax checks; this is not a safety sandbox."""
-    check_text(text)
+def format_warning(text):
+    """Advisory only: a suspicious format can still be valid shell."""
     stripped = text.strip()
-    if not stripped:
-        raise UserError("Input is empty.")
     if re.match(r"^\[cwd\]\s", stripped) and re.search(r"(?m)^\[script\]\s*$", stripped) and re.search(r"(?m)^\[output\]\s*$", stripped):
-        raise UserError("Clipboard contains a ChatRun report, not a script.")
+        return "This looks like a ChatRun report."
     if re.match(r"^(?:```|~~~)", stripped):
-        raise UserError("Remove Markdown code fences before running.")
+        return "This looks like fenced Markdown."
     if re.match(r"(?is)^<(?:!doctype\s+html|html\b|\?xml\b|body\b|head\b)", stripped):
-        raise UserError("Input looks like HTML or XML, not shell code.")
+        return "This looks like HTML or XML."
     if stripped.startswith(("{", "[")):
         try:
             value = json.loads(stripped)
@@ -213,9 +210,17 @@ def validate_script(text):
             pass
         else:
             if isinstance(value, (dict, list)):
-                raise UserError("Input contains JSON, not a shell script.")
+                return "This looks like JSON."
     if re.fullmatch(r"https?://\S+", stripped):
-        raise UserError("Input is a URL, not a shell command.")
+        return "This looks like a URL."
+    return ""
+
+
+def validate_script(text):
+    """Check shell syntax without executing the input."""
+    check_text(text)
+    if not text.strip():
+        raise UserError("Input is empty.")
     env = {k: v for k, v in os.environ.items() if k not in {"BASH_ENV", "ENV", "ZDOTDIR"}}
     try:
         result = subprocess.run([SHELL, "-f", "-n"], input=text, text=True,
@@ -354,7 +359,7 @@ def input_context(state, cwd, text, d):
 def context_problem(state, cwd, d):
     try:
         if not d["text"].strip():
-            return "" if cwd else "Select a working directory."
+            return d.get("capture_error") or ("Clipboard is empty." if d.get("captured") else ("" if cwd else "Select a working directory."))
         validate_script(d["text"])
         input_context(state, cwd, d["text"], d)
         return ""
@@ -368,7 +373,7 @@ def preserve_input(d, replacement):
 
 
 def capture_input(state, text):
-    validate_script(text)
+    check_text(text)
     old = draft(state, state["current"])
     preserve_input(old, text)
     try:
@@ -405,7 +410,7 @@ def save_draft(state, cwd, revision, text):
         raise UserError("Input changed outside this window. Open ChatRun again.")
     check_text(text)
     if d["text"] != text:
-        d.update(text=text, revision=d["revision"] + 1, append_offsets={}, run_id="")
+        d.update(text=text, revision=d["revision"] + 1, append_offsets={}, run_id="", capture_error="")
     return d
 
 
@@ -648,7 +653,7 @@ def merge(a, b):
 
 def reset_session(d):
     d.update(text="", revision=d["revision"] + 1, append_offsets={},
-             run_id="", session_id=uuid.uuid4().hex, captured=False, manual_context="")
+             run_id="", session_id=uuid.uuid4().hex, captured=False, manual_context="", capture_error="")
 
 
 def current_run(state):
@@ -683,6 +688,14 @@ def workspace_ui(state):
     return result
 
 
+def validation_ui(state, cwd, d, problem=None):
+    problem = context_problem(state, cwd, d) if problem is None else problem
+    warning = format_warning(d["text"])
+    text = " · ".join(part for part in (warning, problem) if part)
+    return response({"context_warning": {"text": text, "hidden": not bool(text)},
+                     "run": {"text": "Run anyway  ⌘↩" if warning and not problem else "Run  ⌘↩"}})
+
+
 def context_ui(state):
     cwd = state["current"]
     d = draft(state, cwd)
@@ -697,15 +710,14 @@ def context_ui(state):
     except UserError:
         project = ""
     title = ("Project: " + project + "  ·  " if project else "") + (cwd + ("  ·  Git: " + branch if branch else "") if cwd else "Select a directory")
-    return merge(last_run_ui(state, cwd, d["text"], branch=branch), response({
+    return merge(validation_ui(state, cwd, d, problem), merge(last_run_ui(state, cwd, d["text"], branch=branch), response({
         "directory": {"text": cwd},
         "context": {"text": title},
-        "context_warning": {"text": problem, "hidden": not bool(problem)},
         "recent": {"items": items, "selected": cwd},
         "editor": {"text": d["text"], "editable": not bool(active_run(state))},
         "run_picker": {"items": run_items(state), "selected": ""},
         "editor_label": {"text": "Input"},
-    }, variables={"cwd": cwd, "revision": str(d["revision"]), "confirm": "", "inspection": ""}))
+    }, variables={"cwd": cwd, "revision": str(d["revision"]), "confirm": "", "inspection": ""})))
 
 
 def run_ui(state, ident, previous="", inspection=""):
@@ -803,8 +815,14 @@ def execute(mode, args):
         active = active_run(state)
         if mode == "capture-open":
             if active:
-                raise UserError("A run is active. Finish or cancel it before loading new input.")
-            capture_input(state, clipboard())
+                return "Active run"
+            try:
+                capture_input(state, clipboard())
+            except (UserError, OSError, subprocess.SubprocessError, UnicodeError) as exc:
+                # Do not open old executable input on a failed capture.
+                capture_input(state, "")
+                draft(state, state["current"])["capture_error"] = str(exc)
+                persist(state)
             return "Input loaded"
         if mode == "append-hotkey":
             # Retained for legacy installations and compatibility tests only.
@@ -848,6 +866,7 @@ def execute(mode, args):
                 {"editor": {"text": (path / "script.sh").read_text(encoding="utf-8"), "editable": False},
                  "context": {"text": m["cwd"] + ("  ·  Git: " + m["branch"] if m["branch"] else "")},
                  "context_warning": {"text": "", "hidden": True},
+                 "run": {"text": "Run  ⌘↩"},
                  "last_run": {"text": "", "hidden": True},
                  "editor_label": {"text": "Executed input"}, "message": {"text": "Viewing saved run"}},
                 variables={"inspection": ident, "confirm": ""}))
@@ -878,8 +897,8 @@ def execute(mode, args):
             d = draft(state, cwd)
             problem = context_problem(state, cwd, d)
             result = merge(result, last_run_ui(state, cwd, d["text"]))
-            result = merge(result, response({"context_warning": {"text": problem, "hidden": not bool(problem)},
-                                               "run": {"enabled": bool(cwd) and bool(d["text"].strip()) and not problem}}))
+            result = merge(result, validation_ui(state, cwd, d, problem))
+            result = merge(result, response({"run": {"enabled": bool(cwd) and bool(d["text"].strip()) and not problem}}))
             if before and not current_run(state):
                 result = merge(result, run_ui(state, ""))
                 if problem:
@@ -961,7 +980,7 @@ def execute(mode, args):
                 persist(state)
                 return merge(workspace_ui(state), message(""))
             if mode == "clear":
-                d.update(text="", revision=d["revision"] + 1, append_offsets={}, run_id="")
+                d.update(text="", revision=d["revision"] + 1, append_offsets={}, run_id="", capture_error="")
                 persist(state)
                 return merge(workspace_ui(state), message(""))
             if active:
