@@ -370,7 +370,7 @@
                 {
                   "type": "view",
                   "layout": "flex",
-                  "cols": 1,
+                  "cols": 2,
                   "rows": 1,
                   "spacing": 8,
                   "components": [
@@ -388,6 +388,46 @@
                           "col": 0,
                           "row": 0,
                           "colweight": 1,
+                          "rowweight": 0
+                        }
+                      }
+                    },
+                    {
+                      "type": "picker",
+                      "id": "run_picker",
+                      "items": [
+                        {
+                          "text": "Current input",
+                          "value": ""
+                        }
+                      ],
+                      "font": {
+                        "size": 12,
+                        "weight": "regular"
+                      },
+                      "events": [
+                        {
+                          "triggers": "changed",
+                          "action": {
+                            "type": "script",
+                            "src": "/usr/bin/python3",
+                            "args": [
+                              "runner.py",
+                              "inspect",
+                              "{value:run_picker.selected.value}"
+                            ]
+                          }
+                        }
+                      ],
+                      "constraints": {
+                        "size": {
+                          "width": 210,
+                          "height": 25
+                        },
+                        "grid": {
+                          "col": 1,
+                          "row": 0,
+                          "colweight": 0,
                           "rowweight": 0
                         }
                       }
@@ -570,24 +610,43 @@
                 {
                   "type": "view",
                   "layout": "border",
-                  "spacing": 5,
+                  "spacing": 8,
+                  "constraints": {
+                    "region": "top"
+                  },
                   "components": [
+                    {
+                      "type": "label",
+                      "id": "output_heading",
+                      "text": "Output",
+                      "font": {
+                        "size": 16,
+                        "weight": "semibold"
+                      },
+                      "colour": "#82B6FF",
+                      "constraints": {
+                        "size": {
+                          "height": 25
+                        },
+                        "region": "top"
+                      }
+                    },
                     {
                       "type": "view",
                       "layout": "flex",
-                      "cols": 3,
-                      "rows": 1,
-                      "spacing": 8,
+                      "cols": 2,
+                      "rows": 2,
+                      "spacing": 4,
                       "components": [
                         {
                           "type": "label",
-                          "id": "output_heading",
-                          "text": "Output",
+                          "id": "run_status",
+                          "text": "Ready",
                           "font": {
-                            "size": 16,
+                            "size": 22,
                             "weight": "semibold"
                           },
-                          "colour": "#82B6FF",
+                          "colour": "#9BAFC7",
                           "constraints": {
                             "grid": {
                               "col": 0,
@@ -595,55 +654,16 @@
                               "colweight": 1,
                               "rowweight": 0
                             }
-                          }
-                        },
-                        {
-                          "type": "picker",
-                          "id": "run_picker",
-                          "items": [
-                            {
-                              "text": "Current input",
-                              "value": ""
-                            }
-                          ],
-                          "font": {
-                            "size": 12,
-                            "weight": "regular"
                           },
-                          "events": [
-                            {
-                              "triggers": "changed",
-                              "action": {
-                                "type": "script",
-                                "src": "/usr/bin/python3",
-                                "args": [
-                                  "runner.py",
-                                  "inspect",
-                                  "{value:run_picker.selected.value}"
-                                ]
-                              }
-                            }
-                          ],
-                          "constraints": {
-                            "size": {
-                              "width": 190,
-                              "height": 25
-                            },
-                            "grid": {
-                              "col": 1,
-                              "row": 0,
-                              "colweight": 0,
-                              "rowweight": 0
-                            }
-                          }
+                          "linebreak": "truncatetail"
                         },
                         {
                           "type": "button",
                           "id": "cancel",
                           "text": "Stop",
                           "font": {
-                            "size": 13,
-                            "weight": "medium"
+                            "size": 14,
+                            "weight": "semibold"
                           },
                           "events": [
                             {
@@ -660,64 +680,35 @@
                             }
                           ],
                           "bordered": false,
-                          "contenttintcolour": "labelColor",
+                          "contenttintcolour": "systemRedColor",
                           "enabled": false,
-                          "shortcut": "⌘.",
-                          "constraints": {
-                            "grid": {
-                              "col": 2,
-                              "row": 0,
-                              "colweight": 0,
-                              "rowweight": 0
-                            }
-                          }
-                        }
-                      ],
-                      "constraints": {
-                        "region": "top"
-                      }
-                    },
-                    {
-                      "type": "view",
-                      "layout": "flex",
-                      "cols": 2,
-                      "rows": 1,
-                      "spacing": 8,
-                      "components": [
-                        {
-                          "type": "label",
-                          "id": "run_status",
-                          "text": "Ready",
-                          "font": {
-                            "size": 12,
-                            "weight": "medium"
-                          },
-                          "colour": "#9BAFC7",
-                          "constraints": {
-                            "grid": {
-                              "col": 0,
-                              "row": 0,
-                              "colweight": 0,
-                              "rowweight": 0
-                            }
-                          }
-                        },
-                        {
-                          "type": "label",
-                          "id": "run_context",
-                          "text": "Output will appear here",
-                          "font": {
-                            "size": 11,
-                            "weight": "regular"
-                          },
-                          "colour": "#9BAFC7",
-                          "linebreak": "truncatemiddle",
                           "constraints": {
                             "grid": {
                               "col": 1,
                               "row": 0,
-                              "colweight": 1,
+                              "colweight": 0,
                               "rowweight": 0
+                            }
+                          },
+                          "hidden": true,
+                          "tooltip": "Stop the running process"
+                        },
+                        {
+                          "type": "label",
+                          "id": "run_detail",
+                          "text": "Output will appear here",
+                          "font": {
+                            "size": 13,
+                            "weight": "medium"
+                          },
+                          "colour": "#9BAFC7",
+                          "linebreak": "truncatetail",
+                          "constraints": {
+                            "grid": {
+                              "col": 0,
+                              "row": 1,
+                              "colspan": 2,
+                              "colweight": 1
                             }
                           }
                         }
@@ -725,11 +716,27 @@
                       "constraints": {
                         "region": "centre"
                       }
+                    },
+                    {
+                      "type": "label",
+                      "id": "run_context",
+                      "text": "",
+                      "font": {
+                        "size": 11
+                      },
+                      "colour": "#9BAFC7",
+                      "linebreak": "truncatemiddle",
+                      "constraints": {
+                        "grid": {
+                          "col": 1,
+                          "row": 0,
+                          "colweight": 1,
+                          "rowweight": 0
+                        },
+                        "region": "bottom"
+                      }
                     }
-                  ],
-                  "constraints": {
-                    "region": "top"
-                  }
+                  ]
                 },
                 {
                   "type": "webkitview",
@@ -869,7 +876,7 @@
                     {
                       "type": "button",
                       "id": "copy_close",
-                      "text": "Copy & close",
+                      "text": "Copy & Close  ↵",
                       "font": {
                         "size": 14,
                         "weight": "semibold"
@@ -899,7 +906,8 @@
                           "colweight": 0,
                           "rowweight": 0
                         }
-                      }
+                      },
+                      "tooltip": "Copy the completed result and close (Return when output is focused, or ⌘⇧↵)"
                     }
                   ],
                   "constraints": {
@@ -914,7 +922,22 @@
                   "colweight": 1,
                   "rowweight": 1
                 }
-              }
+              },
+              "shortcuts": [
+                {
+                  "shortcut": "↩",
+                  "action": {
+                    "type": "script",
+                    "src": "/usr/bin/python3",
+                    "args": [
+                      "runner.py",
+                      "copy-close",
+                      "{var:view_run}",
+                      "{var:inspection}"
+                    ]
+                  }
+                }
+              ]
             }
           ],
           "constraints": {
