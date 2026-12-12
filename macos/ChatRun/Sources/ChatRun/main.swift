@@ -71,6 +71,7 @@ private final class Pane: NSViewController {
     private let scroll = NSTextView.scrollableTextView()
     let headerActions = NSStackView()
     let headingGroup = NSStackView()
+    let leadingGroup = NSStackView()
     private let emptyLabel = NSTextField(labelWithString: "Output will appear here")
     var editor: NSTextView { scroll.documentView as! NSTextView }
     let heading: String
@@ -109,7 +110,11 @@ private final class Pane: NSViewController {
         headerActions.orientation = .horizontal
         headerActions.alignment = .centerY
         headerActions.spacing = 8
-        let header = NSStackView(views: [headingGroup, spacer, headerActions])
+        leadingGroup.orientation = .horizontal
+        leadingGroup.alignment = .centerY
+        leadingGroup.spacing = 6
+        leadingGroup.addArrangedSubview(headingGroup)
+        let header = NSStackView(views: [leadingGroup, spacer, headerActions])
         header.orientation = .horizontal
         header.alignment = .centerY
         header.spacing = 6
@@ -234,7 +239,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let statusGlyph = NSImageView()
     private let lastRunLabel = NSTextField(labelWithString: "")
     private let contextGlyph = NSImageView()
-    private let historyPicker = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let historyButton = NSButton(title: "History", target: nil, action: nil)
     private let statusLabel = NSTextField(labelWithString: "Ready")
     private let outputMode = NSSegmentedControl(labels: ["Output", "Highlights"], trackingMode: .selectOne, target: nil, action: nil)
     private var analyzeLongOutput = UserDefaults.standard.bool(forKey: "analyzeLongOutput")
@@ -485,8 +490,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             split.addSplitViewItem(item)
         }
         configureExecutionControls()
-        input.headerActions.addArrangedSubview(historyPicker)
-        output.headerActions.addArrangedSubview(outputMode)
+        input.headerActions.addArrangedSubview(historyButton)
+        output.leadingGroup.addArrangedSubview(outputMode)
         output.headerActions.addArrangedSubview(statusSurface)
         let header = makeWorkspaceHeader()
         let controller = NSViewController()
@@ -658,7 +663,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     guard let self, self.revision == token, !self.creating else { return }
                     switch result {
                     case .success(let resolved):
-                        let label = [headers.project, resolved.path, resolved.branch].compactMap { $0 }.joined(separator: "  ·  ")
+                        let label = [headers.project, resolved.branch, resolved.path].compactMap { $0 }.joined(separator: "  ·  ")
                         switch syntax {
                         case .success:
                             self.target = resolved
@@ -977,13 +982,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             statusRow.topAnchor.constraint(equalTo: statusSurface.topAnchor, constant: 5),
             statusRow.bottomAnchor.constraint(equalTo: statusSurface.bottomAnchor, constant: -5)
         ])
-        historyPicker.controlSize = .small
-        historyPicker.bezelStyle = .rounded
-        historyPicker.translatesAutoresizingMaskIntoConstraints = false
-        historyPicker.widthAnchor.constraint(lessThanOrEqualToConstant: 172).isActive = true
-        historyPicker.target = self
-        historyPicker.action = #selector(selectHistory(_:))
-        historyPicker.setAccessibilityLabel("Run history")
+        WorkspaceAppearance.action(historyButton)
+        historyButton.controlSize = .small
+        historyButton.font = .systemFont(ofSize: 11, weight: .medium)
+        historyButton.image = WorkspaceAppearance.symbol("clock.arrow.circlepath", size: 12)
+        historyButton.target = self
+        historyButton.action = #selector(showHistory(_:))
+        historyButton.setAccessibilityLabel("Run history")
+        historyButton.toolTip = "Browse previous runs"
     }
 
     private func makeWorkspaceHeader() -> NSStackView {
@@ -1049,7 +1055,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let hasResult = displayedRecord.map { !$0.status.active } ?? false
         let canCopy = hasResult && runStore != nil && !running && !creating && !rawCopyInProgress
         copyButton.isEnabled = canCopy
-        historyPicker.isEnabled = !running && !creating && !rawCopyInProgress && !records.isEmpty
+        historyButton.isEnabled = !running && !creating && !rawCopyInProgress && !records.isEmpty
         chooseButton.isHidden = running || creating || inspection != nil || !chooseButton.isEnabled
         createButton.isHidden = running || creating || inspection != nil || !createButton.isEnabled
         outputMode.isHidden = !analyzeLongOutput || running || displayedRecord == nil
@@ -1068,7 +1074,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         output.headingGroup.isHidden = !outputMode.isHidden
         let hint = inspection == nil ? (historyHint ?? currentRecord.map(lastRunDescription)) : nil
         lastRunLabel.stringValue = hint ?? ""
-        lastRunLabel.toolTip = hint
+        lastRunLabel.toolTip = currentRecord.map { "\($0.startedAt.formatted(date: .abbreviated, time: .standard)) · \(hint ?? "")" } ?? hint
         lastRunLabel.isHidden = hint == nil || running || creating
         if let runStoreError, !running, captured, target != nil {
             footer.stringValue = "Run storage unavailable: " + runStoreError
@@ -1106,7 +1112,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         input.editor.isEditable = false
         chooseButton.isEnabled = false
         createButton.isEnabled = false
-        footer.stringValue = [lastHeaders?.project, expected.path, expected.branch].compactMap { $0 }.joined(separator: "  ·  ")
+        footer.stringValue = [lastHeaders?.project, expected.branch, expected.path].compactMap { $0 }.joined(separator: "  ·  ")
         updateActions()
         updateElapsedTimer()
         runner.start(script: script, expected: expected, projects: projects, chosen: chosen)
@@ -1147,7 +1153,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 rebuildHistory()
                 completionFocus = true
                 historyHint = lastRunDescription(record)
-                footer.stringValue = [record.project, record.target.path, record.target.branch, record.error]
+                footer.stringValue = [record.project, record.target.branch, record.target.path, record.error]
                     .compactMap { $0 }.joined(separator: "  ·  ")
                 footer.toolTip = footer.stringValue
                 refreshContext()
@@ -1167,6 +1173,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func clearResult() {
         resetLogAnalysis()
+        historyHint = nil
         currentRecord = nil
         activeRecord = nil
         currentData = Data()
@@ -1327,27 +1334,40 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func rebuildHistory() {
-        historyPicker.removeAllItems()
-        historyPicker.addItem(withTitle: "Current Input")
+        historyButton.title = inspection == nil ? "History" : "Saved Run"
+        historyButton.isEnabled = !running && !creating && !rawCopyInProgress && !records.isEmpty
+    }
+
+    @objc private func showHistory(_ sender: NSButton) {
+        guard !running, !creating, !rawCopyInProgress else { return }
+        completionFocus = false
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let current = NSMenuItem(title: "Current Input", action: #selector(selectHistory(_:)), keyEquivalent: "")
+        current.target = self
+        current.state = inspection == nil ? .on : .off
+        menu.addItem(current)
+        if !records.isEmpty { menu.addItem(.separator()) }
         for record in records.prefix(100) {
             let project = record.project ?? URL(fileURLWithPath: record.target.path).lastPathComponent
             let date = record.startedAt.formatted(date: .abbreviated, time: .shortened)
             let title = "\(project) · \(date) · \(record.status.rawValue.capitalized)"
-            // Add menu items directly: identical titles must not collapse.
-            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let item = NSMenuItem(title: title, action: #selector(selectHistory(_:)), keyEquivalent: "")
+            item.target = self
             item.representedObject = record.id.uuidString
-            historyPicker.menu?.addItem(item)
+            item.state = inspection?.id == record.id ? .on : .off
+            item.toolTip = [record.target.path, record.target.branch].compactMap { $0 }.joined(separator: " · ")
+            menu.addItem(item)
         }
-        if let inspection,
-           let index = historyPicker.itemArray.firstIndex(where: { ($0.representedObject as? String) == inspection.id.uuidString }) {
-            historyPicker.selectItem(at: index)
-        } else { historyPicker.selectItem(at: 0) }
-        historyPicker.isEnabled = !running && !creating && !records.isEmpty
+        modalDepth += 1
+        defer { modalDepth -= 1 }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY - 5), in: sender)
+        hideAfterFocusLoss()
     }
 
-    @objc private func selectHistory(_ sender: NSPopUpButton) {
+    @objc private func selectHistory(_ sender: NSMenuItem) {
         guard !running, !creating, !rawCopyInProgress, let store = runStore else { rebuildHistory(); return }
-        guard let id = sender.selectedItem?.representedObject as? String,
+        guard let id = sender.representedObject as? String,
               let record = records.first(where: { $0.id.uuidString == id }) else {
             restoreDraft()
             return
@@ -1370,11 +1390,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     self.inspection = record
                     self.inspectionData = data
                     self.inspectionTruncated = truncated
+                    self.rebuildHistory()
                     self.input.editor.string = script
                     self.highlightScript(script)
                     self.setBusy(false)
                     self.input.editor.isEditable = false
-                    self.footer.stringValue = ["Viewing saved run", record.project, record.target.path, record.target.branch, record.error]
+                    self.footer.stringValue = ["Viewing saved run", record.project, record.target.branch, record.target.path, record.error]
                         .compactMap { $0 }.joined(separator: "  ·  ")
                     self.footer.toolTip = self.footer.stringValue
                     self.refreshLogAnalysis()
