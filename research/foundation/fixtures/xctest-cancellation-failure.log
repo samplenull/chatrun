@@ -1,0 +1,146 @@
+From https://github.com/example/chatrun
+   790a31b..d0f1686  feat/native-macos -> origin/feat/native-macos
+Updating 790a31b..d0f1686
+Fast-forward
+ docs/NATIVE_MACOS_DEV.md                           | 203 +++---
+ macos/ChatRun/Package.swift                        |   3 +-
+ .../ChatRun/Sources/ChatRun/OutputAppearance.swift |  48 ++
+ macos/ChatRun/Sources/ChatRun/main.swift           | 770 ++++++++++++++++++++-
+ macos/ChatRun/Sources/ChatRunCore/Context.swift    |  78 ++-
+ macos/ChatRun/Sources/ChatRunCore/RunStore.swift   | 232 +++++++
+ .../ChatRun/Sources/ChatRunCore/ShellRunner.swift  | 277 ++++++++
+ macos/ChatRun/Sources/RunPOSIX/RunPOSIX.c          |  83 +++
+ macos/ChatRun/Sources/RunPOSIX/include/RunPOSIX.h  |   5 +
+ .../Tests/ChatRunCoreTests/ContextTests.swift      |  51 ++
+ .../Tests/ChatRunCoreTests/ShellRunnerTests.swift  | 200 ++++++
+ 11 files changed, 1817 insertions(+), 133 deletions(-)
+ create mode 100644 macos/ChatRun/Sources/ChatRun/OutputAppearance.swift
+ create mode 100644 macos/ChatRun/Sources/ChatRunCore/RunStore.swift
+ create mode 100644 macos/ChatRun/Sources/ChatRunCore/ShellRunner.swift
+ create mode 100644 macos/ChatRun/Sources/RunPOSIX/RunPOSIX.c
+ create mode 100644 macos/ChatRun/Sources/RunPOSIX/include/RunPOSIX.h
+ create mode 100644 macos/ChatRun/Tests/ChatRunCoreTests/ShellRunnerTests.swift
+Building for debugging...
+[Planning deferred tasks]
+[14 / 47]
+[16 / 48] RunPOSIX
+[23 / 61]
+[31 / 69]
+[37 / 69]
+/Users/developer/Projects/chatrun-native/macos/ChatRun/Sources/ChatRunCore/ShellRunner.swift:102:52: warning: 'weak' ownership of capture 'self' differs from implicitly-captured strong reference in outer scope [#ImplicitStrongCapture]
+ 61 |         self.request = request
+ 62 |         requestLock.unlock()
+ 63 |         queue.async {
+    |                     |- note: 'self' implicitly strongly captured here
+    |                     `- note: add 'self' as a capture list item to silence
+ 64 |             do {
+ 65 |                 guard !request.isCancelled else { throw ContextError("Run cancelled before launch.") }
+    :
+100 |                     let source = DispatchSource.makeReadSource(fileDescriptor: readFD, queue: self.queue)
+101 |                     run.source = source
+102 |                     source.setEventHandler { [weak self, weak run] in
+    |                                                    |- warning: 'weak' ownership of capture 'self' differs from implicitly-captured strong reference in outer scope [#ImplicitStrongCapture]
+    |                                                    `- note: explicitly assign the capture list item to silence
+103 |                         guard let self, let run else { return }
+104 |                         self.drain(run)
+
+[#ImplicitStrongCapture]: <https://docs.swift.org/compiler/documentation/diagnostics/implicit-strong-capture>
+[44 / 64] ChatRunCore
+[46 / 64] ChatRunCore
+[52 / 68] ChatRunCoreTests-product
+[56 / 77]
+[62 / 77] ChatRunCoreTests-product
+[66 / 76] ChatRunCoreTests-product
+[68 / 76] ChatRunCoreTests-product
+/Users/developer/Projects/chatrun-native/macos/ChatRun/Sources/ChatRun/main.swift:291:69: warning: 'weak' ownership of capture 'self' differs from implicitly-captured strong reference in outer scope [#ImplicitStrongCapture]
+ 279 |         do { projects = try store.load() } catch { registryError = error.localizedDescription }
+ 280 |         let directory = supportDirectory
+ 281 |         contextQueue.async {
+     |                            |- note: 'self' implicitly strongly captured here
+     |                            `- note: add 'self' as a capture list item to silence
+ 282 |             let result = Result { () -> (RunStore, [RunRecord]) in
+ 283 |                 let store = try RunStore(directory: directory)
+     :
+ 289 |                     self.runStore = store
+ 290 |                     self.records = records
+ 291 |                     self.runner = ShellRunner(store: store) { [weak self] event in
+     |                                                                     |- warning: 'weak' ownership of capture 'self' differs from implicitly-captured strong reference in outer scope [#ImplicitStrongCapture]
+     |                                                                     `- note: explicitly assign the capture list item to silence
+ 292 |                         DispatchQueue.main.async { self?.handleRunEvent(event) }
+ 293 |                     }
+
+[#ImplicitStrongCapture]: <https://docs.swift.org/compiler/documentation/diagnostics/implicit-strong-capture>
+[70 / 74] ChatRun-product
+[72 / 74] ChatRun-product
+Build complete! (2,76 sec)
+Test Suite 'All tests' started at 2026-12-12 13:30:09.063.
+Test Suite 'ChatRunCoreTests.xctest' started at 2026-12-12 13:30:09.068.
+Test Suite 'ContextTests' started at 2026-12-12 13:30:09.068.
+Test Case '-[ChatRunCoreTests.ContextTests testAlfredImportOnlyMergesValidatedAliases]' started.
+Test Case '-[ChatRunCoreTests.ContextTests testAlfredImportOnlyMergesValidatedAliases]' passed (1.472 seconds).
+Test Case '-[ChatRunCoreTests.ContextTests testCreateNewBranchFromBaseAndRemoteTrackingRef]' started.
+Test Case '-[ChatRunCoreTests.ContextTests testCreateNewBranchFromBaseAndRemoteTrackingRef]' passed (4.392 seconds).
+Test Case '-[ChatRunCoreTests.ContextTests testCreateWorktreeIsExplicitAndMatchesHeaders]' started.
+Test Case '-[ChatRunCoreTests.ContextTests testCreateWorktreeIsExplicitAndMatchesHeaders]' passed (1.762 seconds).
+Test Case '-[ChatRunCoreTests.ContextTests testHeaderlessRequiresFreshDirectoryAndSubfolderCannotRegister]' started.
+Test Case '-[ChatRunCoreTests.ContextTests testHeaderlessRequiresFreshDirectoryAndSubfolderCannotRegister]' passed (0.585 seconds).
+Test Case '-[ChatRunCoreTests.ContextTests testRegisterLinkedResolvesPrimaryAndBranch]' started.
+Test Case '-[ChatRunCoreTests.ContextTests testRegisterLinkedResolvesPrimaryAndBranch]' passed (2.101 seconds).
+Test Case '-[ChatRunCoreTests.ContextTests testStoreAndAdvisoryFormats]' started.
+Test Case '-[ChatRunCoreTests.ContextTests testStoreAndAdvisoryFormats]' passed (0.538 seconds).
+Test Case '-[ChatRunCoreTests.ContextTests testSyntaxCheckDoesNotExecuteAndAcceptsHeredoc]' started.
+Test Case '-[ChatRunCoreTests.ContextTests testSyntaxCheckDoesNotExecuteAndAcceptsHeredoc]' passed (0.436 seconds).
+Test Suite 'ContextTests' passed at 2026-12-12 13:30:20.354.
+	 Executed 7 tests, with 0 failures (0 unexpected) in 11.285 (11.286) seconds
+Test Suite 'HeadersTests' started at 2026-12-12 13:30:20.354.
+Test Case '-[ChatRunCoreTests.HeadersTests testHeaderlessAndCRLF]' started.
+Test Case '-[ChatRunCoreTests.HeadersTests testHeaderlessAndCRLF]' passed (0.000 seconds).
+Test Case '-[ChatRunCoreTests.HeadersTests testInvalidHeaders]' started.
+Test Case '-[ChatRunCoreTests.HeadersTests testInvalidHeaders]' passed (0.000 seconds).
+Test Case '-[ChatRunCoreTests.HeadersTests testLeadingCommentsAndLiteralValues]' started.
+Test Case '-[ChatRunCoreTests.HeadersTests testLeadingCommentsAndLiteralValues]' passed (0.000 seconds).
+Test Suite 'HeadersTests' passed at 2026-12-12 13:30:20.356.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.001 (0.001) seconds
+Test Suite 'ShellHighlightTests' started at 2026-12-12 13:30:20.356.
+Test Case '-[ChatRunCoreTests.ShellHighlightTests testContextCommentsCommandAndFlags]' started.
+Test Case '-[ChatRunCoreTests.ShellHighlightTests testContextCommentsCommandAndFlags]' passed (0.003 seconds).
+Test Case '-[ChatRunCoreTests.ShellHighlightTests testIncompleteAndOversizedInput]' started.
+Test Case '-[ChatRunCoreTests.ShellHighlightTests testIncompleteAndOversizedInput]' passed (0.002 seconds).
+Test Case '-[ChatRunCoreTests.ShellHighlightTests testQuotedAndEscapedContent]' started.
+Test Case '-[ChatRunCoreTests.ShellHighlightTests testQuotedAndEscapedContent]' passed (0.000 seconds).
+Test Suite 'ShellHighlightTests' passed at 2026-12-12 13:30:20.362.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.005 (0.006) seconds
+Test Suite 'ShellRunnerTests' started at 2026-12-12 13:30:20.362.
+Test Case '-[ChatRunCoreTests.ShellRunnerTests testANSIIsPresentationOnlyAndUnsafeSequencesAreDiscarded]' started.
+Test Case '-[ChatRunCoreTests.ShellRunnerTests testANSIIsPresentationOnlyAndUnsafeSequencesAreDiscarded]' passed (0.086 seconds).
+Test Case '-[ChatRunCoreTests.ShellRunnerTests testInterruptedRecoveryAndExclusiveStore]' started.
+Test Case '-[ChatRunCoreTests.ShellRunnerTests testInterruptedRecoveryAndExclusiveStore]' passed (0.079 seconds).
+Test Case '-[ChatRunCoreTests.ShellRunnerTests testLargeOutputPreviewBoundAndFullLog]' started.
+Test Case '-[ChatRunCoreTests.ShellRunnerTests testLargeOutputPreviewBoundAndFullLog]' passed (0.132 seconds).
+Test Case '-[ChatRunCoreTests.ShellRunnerTests testLoginShellPreservesMultilineCwdStderrAndExitCode]' started.
+Test Case '-[ChatRunCoreTests.ShellRunnerTests testLoginShellPreservesMultilineCwdStderrAndExitCode]' passed (0.110 seconds).
+Test Case '-[ChatRunCoreTests.ShellRunnerTests testPipefailStopsFollowingLine]' started.
+Test Case '-[ChatRunCoreTests.ShellRunnerTests testPipefailStopsFollowingLine]' passed (0.109 seconds).
+Test Case '-[ChatRunCoreTests.ShellRunnerTests testRejectedContextCannotCreateHistoryOrExecute]' started.
+Test Case '-[ChatRunCoreTests.ShellRunnerTests testRejectedContextCannotCreateHistoryOrExecute]' passed (0.081 seconds).
+Test Case '-[ChatRunCoreTests.ShellRunnerTests testRepeatRunStoresSeparateImmutableRecords]' started.
+Test Case '-[ChatRunCoreTests.ShellRunnerTests testRepeatRunStoresSeparateImmutableRecords]' passed (0.147 seconds).
+Test Case '-[ChatRunCoreTests.ShellRunnerTests testStopEscalatesOwnProcessGroup]' started.
+/Users/developer/Projects/chatrun-native/macos/ChatRun/Tests/ChatRunCoreTests/ShellRunnerTests.swift:147: error: -[ChatRunCoreTests.ShellRunnerTests testStopEscalatesOwnProcessGroup] : XCTAssertEqual failed: ("interrupted") is not equal to ("cancelled") - Unable to stop process group (errno 1).
+/Users/developer/Projects/chatrun-native/macos/ChatRun/Tests/ChatRunCoreTests/ShellRunnerTests.swift:148: error: -[ChatRunCoreTests.ShellRunnerTests testStopEscalatesOwnProcessGroup] : XCTAssertEqual failed: ("Optional(0)") is not equal to ("Optional(137)")
+/Users/developer/Projects/chatrun-native/macos/ChatRun/Tests/ChatRunCoreTests/ShellRunnerTests.swift:149: error: -[ChatRunCoreTests.ShellRunnerTests testStopEscalatesOwnProcessGroup] : XCTAssertFalse failed
+Test Case '-[ChatRunCoreTests.ShellRunnerTests testStopEscalatesOwnProcessGroup]' failed (2.269 seconds).
+Test Case '-[ChatRunCoreTests.ShellRunnerTests testStreamingOutputArrivesBeforeTerminalStatus]' started.
+Test Case '-[ChatRunCoreTests.ShellRunnerTests testStreamingOutputArrivesBeforeTerminalStatus]' passed (1.128 seconds).
+Test Suite 'ShellRunnerTests' failed at 2026-12-12 13:30:24.503.
+	 Executed 9 tests, with 3 failures (0 unexpected) in 4.140 (4.141) seconds
+Test Suite 'ChatRunCoreTests.xctest' failed at 2026-12-12 13:30:24.503.
+	 Executed 22 tests, with 3 failures (0 unexpected) in 15.432 (15.434) seconds
+Test Suite 'All tests' failed at 2026-12-12 13:30:24.503.
+	 Executed 22 tests, with 3 failures (0 unexpected) in 15.432 (15.439) seconds
+◇ Test run started.
+↳ Testing Library Version: 2403
+↳ Target Platform: arm64e-apple-macos14.0
+✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.
+Note: Some test targets reported failures:
+  - ChatRunCoreTests (XCTest)
