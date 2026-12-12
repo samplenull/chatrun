@@ -427,6 +427,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func reportHotKeyFailure(_ choice: Shortcut, status: OSStatus) {
+        modalDepth += 1
+        defer { modalDepth -= 1 }
         let alert = NSAlert()
         alert.messageText = "Could not register \(choice.title)"
         alert.informativeText = "macOS returned \(status). The shortcut may already be in use. Choose another in the menu bar. Clipboard capture is still available there."
@@ -535,7 +537,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
-        if completionFocus && copyButton.isEnabled { window.makeFirstResponder(copyButton) }
+        if completionFocus && copyButton.isEnabled { focusCopyAction() }
         else if !running { window.makeFirstResponder(input.editor) }
         updateElapsedTimer()
     }
@@ -864,6 +866,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         createButton.isEnabled = false
         if busy { footer.stringValue = "Updating project context…" }
         updateActions()
+        if !busy { hideAfterFocusLoss() }
     }
 
     private func presentError(_ error: Error) {
@@ -1065,8 +1068,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             renderCurrentOutput()
             updateActions()
             updateElapsedTimer()
-            if !running, let window = workspace, window.isVisible { window.makeFirstResponder(copyButton) }
+            if !running, workspace?.isVisible == true { focusCopyAction() }
         }
+    }
+
+    private func focusCopyAction() {
+        guard let window = workspace else { return }
+        if !window.makeFirstResponder(copyButton) { window.makeFirstResponder(nil) }
     }
 
     private func clearResult() {
@@ -1303,7 +1311,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { dismiss(); return false }
 
-    func windowDidResignKey(_ notification: Notification) {
+    func windowDidResignKey(_ notification: Notification) { hideAfterFocusLoss() }
+
+    func applicationDidResignActive(_ notification: Notification) { hideAfterFocusLoss() }
+
+    private func hideAfterFocusLoss() {
         DispatchQueue.main.async { [weak self] in
             guard let self, let window = self.workspace, !window.isKeyWindow,
                   window.attachedSheet == nil, self.modalDepth == 0, !self.creating else { return }
