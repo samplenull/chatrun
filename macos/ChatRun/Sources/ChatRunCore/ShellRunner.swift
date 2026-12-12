@@ -60,7 +60,7 @@ public final class ShellRunner {
         }
         self.request = request
         requestLock.unlock()
-        queue.async {
+        queue.async { [self] in
             do {
                 guard !request.isCancelled else { throw ContextError("Run cancelled before launch.") }
                 let headers = try Headers.parse(script)
@@ -146,20 +146,26 @@ public final class ShellRunner {
         guard session === run, !run.cancelling, run.pid > 0, !run.waitFailed else { return }
         run.cancelling = true
         run.record.status = .cancelling
-        if kill(-run.pid, SIGTERM) != 0 && errno != ESRCH {
-            run.issue = "Unable to signal process group (errno \(errno))."
-        }
+        signalGroup(run, signal: SIGTERM)
         do { try store.save(run.record) } catch { run.issue = "Cannot persist cancellation: \(error.localizedDescription)" }
         publish(run)
         queue.asyncAfter(deadline: .now() + 2) {
             guard self.session === run, !run.waitFailed else { return }
             // Leader remains unreaped until this step, so its PID cannot be reused.
-            if kill(-run.pid, SIGKILL) != 0 && errno != ESRCH {
-                run.issue = "Unable to stop process group (errno \(errno))."
-            }
+            self.signalGroup(run, signal: SIGKILL)
             run.escalated = true
             self.maybeFinish(run)
         }
+    }
+
+    private func signalGroup(_ run: Session, signal: Int32) {
+        guard run.pid > 1 else { return }
+        if kill(-run.pid, signal) == 0 { return }
+        let failure = errno
+        // XNU can return EPERM for a zombie-only group. Never suppress a
+        // permission failure unless the kernel confirms no live members.
+        if failure == ESRCH || (failure == EPERM && cr_group_is_dead(run.pid) == 1) { return }
+        run.issue = "Unable to signal process group (\(signal), errno \(failure))."
     }
 
     private func failIO(_ run: Session, _ issue: String) {
