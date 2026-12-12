@@ -95,16 +95,31 @@ class RunnerTests(unittest.TestCase):
         result = self.wait(ident)
         self.assertEqual(result["status"], "cancelled")
 
-    def test_repeat_requires_confirmation(self):
+    def test_repeat_runs_immediately_and_shows_last_run(self):
         text = "printf hello"
         ident = self.start(text)["variables"]["view_run"]
         self.assertEqual(self.wait(ident)["exit_code"], 0)
-        warning = self.start(text)
-        self.assertNotIn("view_run", warning["variables"])
-        fp = warning["variables"]["confirm"]
-        second = self.start(text, fp)["variables"]["view_run"]
+        loaded = runner.execute("load", [])
+        info = loaded["update"]["ids"]["last_run"]
+        self.assertFalse(info["hidden"])
+        self.assertIn("Last run just now", info["text"])
+        self.assertIn("Exit 0", info["text"])
+        second = self.start(text)["variables"]["view_run"]
         self.assertNotEqual(ident, second)
         self.assertEqual(self.wait(second)["exit_code"], 0)
+        with runner.locked() as state:
+            self.assertTrue(runner.last_run_ui(state, str(self.cwd), text,
+                                               branch="different")["update"]["ids"]["last_run"]["hidden"])
+            self.assertTrue(runner.last_run_ui(state, str(self.cwd), "pwd")["update"]["ids"]["last_run"]["hidden"])
+        edited = runner.execute("autosave", [str(self.cwd), self.revision(), "pwd"])
+        self.assertTrue(edited["update"]["ids"]["last_run"]["hidden"])
+
+    def test_relative_time_is_human_readable(self):
+        now = runner.dt.datetime(2026, 12, 12, 12, 0, tzinfo=runner.dt.timezone.utc)
+        for seconds, label in ((0, "just now"), (60, "1 minute ago"),
+                               (600, "10 minutes ago"), (3600, "1 hour ago"),
+                               (172800, "2 days ago")):
+            self.assertEqual(runner.relative_time(now - runner.dt.timedelta(seconds=seconds), now), label)
 
     def test_drafts_and_stale_revision(self):
         rev = self.revision()
