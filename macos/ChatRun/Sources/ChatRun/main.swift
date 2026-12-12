@@ -85,6 +85,7 @@ private struct PaneHeading: View {
 
 private final class Pane: NSViewController {
     private let scroll = NSTextView.scrollableTextView()
+    let headerActions = NSStackView()
     var editor: NSTextView { scroll.documentView as! NSTextView }
     let heading: String
     let detail: String
@@ -100,7 +101,19 @@ private final class Pane: NSViewController {
 
     override func loadView() {
         let root = NSView()
-        let header = NSHostingView(rootView: PaneHeading(title: heading, detail: detail))
+        let title = NSTextField(labelWithString: heading)
+        title.font = .systemFont(ofSize: 13, weight: .semibold)
+        title.setContentHuggingPriority(.required, for: .horizontal)
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        headerActions.orientation = .horizontal
+        headerActions.alignment = .centerY
+        headerActions.spacing = 7
+        headerActions.setContentHuggingPriority(.required, for: .horizontal)
+        let header = NSStackView(views: [title, spacer, headerActions])
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = 8
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
@@ -143,8 +156,8 @@ private final class Pane: NSViewController {
         }
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: root.topAnchor),
-            header.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
+            header.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
             header.heightAnchor.constraint(equalToConstant: 36),
             surface.topAnchor.constraint(equalTo: header.bottomAnchor),
             surface.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -156,6 +169,28 @@ private final class Pane: NSViewController {
             scroll.bottomAnchor.constraint(equalTo: surface.bottomAnchor)
         ])
         view = root
+    }
+
+    func display(_ value: NSAttributedString) {
+        guard let storage = editor.textStorage else { return }
+        let clip = scroll.contentView
+        let origin = clip.bounds.origin
+        let following = editor.bounds.maxY - clip.bounds.maxY < 28
+        let selection = editor.selectedRange()
+        let oldLength = storage.length
+        if oldLength <= value.length,
+           storage.string == (value.string as NSString).substring(to: oldLength),
+           storage.isEqual(to: value.attributedSubstring(from: NSRange(location: 0, length: oldLength))) {
+            if value.length > oldLength {
+                storage.append(value.attributedSubstring(from: NSRange(location: oldLength, length: value.length - oldLength)))
+            }
+        } else {
+            storage.setAttributedString(value)
+        }
+        editor.setSelectedRange(NSRange(location: min(selection.location, storage.length),
+                                       length: min(selection.length, max(0, storage.length - min(selection.location, storage.length)))))
+        if following { editor.scrollRangeToVisible(NSRange(location: storage.length, length: 0)) }
+        else { clip.scroll(to: origin); scroll.reflectScrolledClipView(clip) }
     }
 }
 
@@ -171,14 +206,44 @@ private enum Appearance: Int, CaseIterable {
     }
 }
 
-private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate {
+private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate, NSToolbarDelegate {
     private let hotKey = HotKey()
     private var shortcut: Shortcut?
     private var statusItem: NSStatusItem!
     private var workspace: WorkspaceWindow?
     private var previousApp: NSRunningApplication?
     private let input = Pane("Input", detail: "", editable: true)
-    private let output = Pane("Output", detail: "Execution not connected", editable: false)
+    private let output = Pane("Output", detail: "", editable: false)
+    private let runButton = NSButton(title: "Run", target: nil, action: nil)
+    private let copyButton = NSButton(title: "Copy & Close", target: nil, action: nil)
+    private let stopButton = NSButton(title: "Stop", target: nil, action: nil)
+    private let historyPicker = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let statusLabel = NSTextField(labelWithString: "Ready")
+    private let spinner = NSProgressIndicator()
+    private var runStore: RunStore?
+    private var runner: ShellRunner?
+    private var runStoreError: String?
+    private var records: [RunRecord] = []
+    private var running = false
+    private var activeRecord: RunRecord?
+    private var currentRecord: RunRecord?
+    private var currentData = Data()
+    private var currentTruncated = false
+    private var inspection: RunRecord?
+    private var inspectionData = Data()
+    private var inspectionTruncated = false
+    private var savedDraft: String?
+    private var elapsedTimer: Timer?
+    private var completionFocus = false
+    private var launchTime: Date?
+    private var modalDepth = 0
+    private var rawCopyInProgress = false
+    private var historyHint: String?
+    private let runID = NSToolbarItem.Identifier("run")
+    private let copyID = NSToolbarItem.Identifier("copy")
+    private let captureID = NSToolbarItem.Identifier("capture")
+    private let rawID = NSToolbarItem.Identifier("raw")
+    private let logID = NSToolbarItem.Identifier("log")
     private let footer = NSTextField(labelWithString: "Capture a shell snippet to begin.")
     private let chooseButton = NSButton(title: "Choose Folder…", target: nil, action: nil)
     private let createButton = NSButton(title: "Create Worktree…", target: nil, action: nil)
@@ -194,10 +259,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var appearance: Appearance = .system
     private let fontSizes = [12, 13, 14, 15, 16, 18, 20, 22]
     private var fontSize = 15
-    private var store: ProjectStore {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return ProjectStore(directory: base.appendingPathComponent(appTitle, isDirectory: true))
+    private var supportDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(appTitle, isDirectory: true)
     }
+    private var store: ProjectStore { ProjectStore(directory: supportDirectory) }
     private var captured = false
     private var clipboardError: String?
     private var keyMonitor: Any?
@@ -211,6 +277,26 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let savedSize = UserDefaults.standard.integer(forKey: "editorFontSize")
         if fontSizes.contains(savedSize) { fontSize = savedSize }
         do { projects = try store.load() } catch { registryError = error.localizedDescription }
+        let directory = supportDirectory
+        contextQueue.async {
+            let result = Result { () -> (RunStore, [RunRecord]) in
+                let store = try RunStore(directory: directory)
+                return (store, store.history())
+            }
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let (store, records)):
+                    self.runStore = store
+                    self.records = records
+                    self.runner = ShellRunner(store: store) { [weak self] event in
+                        DispatchQueue.main.async { self?.handleRunEvent(event) }
+                    }
+                case .failure(let error): self.runStoreError = error.localizedDescription
+                }
+                self.rebuildHistory()
+                self.updateActions()
+            }
+        }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = StatusGlyph.image(dev: isDev)
         statusItem.button?.toolTip = appTitle
@@ -221,9 +307,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let result = hotKey.register(preferred)
         if result == noErr { shortcut = preferred }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, event.keyCode == 53, event.window === self.workspace else { return event }
-            self.dismiss()
-            return nil
+            guard let self, let window = self.workspace, event.window === window,
+                  window.attachedSheet == nil, self.modalDepth == 0 else { return event }
+            if event.keyCode == 53 { self.dismiss(); return nil }
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                .intersection([.command, .shift, .control, .option])
+            if event.keyCode == 36 || event.keyCode == 76 {
+                if mods == [.command, .shift] { self.copyAndClose(nil); return nil }
+                if mods == [.command] { self.runCommand(nil); return nil }
+                if mods.isEmpty, self.completionFocus, self.copyButton.isEnabled,
+                   window.firstResponder !== self.input.editor {
+                    self.copyAndClose(nil); return nil
+                }
+            }
+            return event
         }
         rebuildMenu()
         if result != noErr {
@@ -294,6 +391,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             pane.editor.font = .monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular)
         }
         if captured { highlightScript(input.editor.string) }
+        if workspace != nil { renderCurrentOutput() }
     }
 
     @objc private func changeAppearance(_ sender: NSMenuItem) {
@@ -332,6 +430,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         window.delegate = self
         window.onDismiss = { [weak self] in self?.dismiss() }
         window.animationBehavior = .utilityWindow
+        window.level = .floating
+        window.toolbarStyle = .unified
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         let split = NSSplitViewController()
         split.splitView.isVertical = true
@@ -343,6 +443,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             item.canCollapse = false
             split.addSplitViewItem(item)
         }
+        configureExecutionControls()
+        input.headerActions.addArrangedSubview(historyPicker)
+        output.headerActions.addArrangedSubview(spinner)
+        output.headerActions.addArrangedSubview(statusLabel)
+        output.headerActions.addArrangedSubview(stopButton)
+        let toolbar = NSToolbar(identifier: "ChatRunWorkspace")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconAndLabel
+        toolbar.allowsUserCustomization = false
+        toolbar.autosavesConfiguration = false
+        window.toolbar = toolbar
         let controller = NSViewController()
         let background = NSVisualEffectView()
         background.material = .windowBackground
@@ -388,6 +499,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         window.setFrameAutosaveName("WorkspaceWindow")
         input.editor.delegate = self
         applyFontSize()
+        rebuildHistory()
+        updateActions()
         return window
     }
 
@@ -408,11 +521,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
-        window.makeFirstResponder(input.editor)
+        if completionFocus && copyButton.isEnabled { window.makeFirstResponder(copyButton) }
+        else if !running { window.makeFirstResponder(input.editor) }
+        updateElapsedTimer()
     }
 
     @objc private func capture(_ sender: Any?) {
-        if creating { showWorkspace(); return }
+        if creating || running || rawCopyInProgress || modalDepth > 0 || workspace?.attachedSheet != nil { showWorkspace(); return }
         let snapshot = NSPasteboard.general.string(forType: .string)
         showWorkspace()
         clipboardError = snapshot == nil ? "Clipboard has no readable text." : nil
@@ -420,7 +535,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         input.editor.undoManager?.removeAllActions()
         input.editor.setSelectedRange(NSRange(location: 0, length: 0))
         input.editor.scrollRangeToVisible(NSRange(location: 0, length: 0))
-        output.editor.string = ""
+        clearResult()
+        inspection = nil
+        savedDraft = nil
+        input.editor.isEditable = true
+        rebuildHistory()
         captured = true
         chosen = nil
         lastHeaders = nil
@@ -430,6 +549,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     @objc private func resume(_ sender: Any?) { showWorkspace() }
 
     func textDidChange(_ notification: Notification) {
+        guard !running, !creating, inspection == nil else { return }
+        if currentRecord != nil { clearResult() }
+        completionFocus = false
         clipboardError = nil
         captured = true
         refreshContext()
@@ -440,9 +562,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         revision += 1
         let token = revision
         target = nil
+        historyHint = nil
+        updateActions()
         chooseButton.isEnabled = false
         createButton.isEnabled = false
-        guard captured, !creating else { return }
+        guard captured, !creating, !running, inspection == nil else { return }
         let script = input.editor.string
         highlightScript(script)
         if let clipboardError { footer.stringValue = clipboardError; return }
@@ -474,7 +598,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         switch syntax {
                         case .success:
                             self.target = resolved
-                            self.footer.stringValue = [Context.formatWarning(script), label].compactMap { $0 }.joined(separator: "  ·  ")
+                            let fingerprint = RunRecord.fingerprint(script: script, target: resolved)
+                            if let previous = self.records.first(where: { !$0.status.active && $0.fingerprint == fingerprint }) {
+                                self.historyHint = self.lastRunDescription(previous)
+                            }
+                            self.footer.stringValue = [Context.formatWarning(script), label, self.historyHint].compactMap { $0 }.joined(separator: "  ·  ")
                         case .failure(let error):
                             self.footer.stringValue = label + "  ·  " + error.localizedDescription
                         }
@@ -484,6 +612,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         self.footer.toolTip = error.localizedDescription
                         self.createButton.isEnabled = entry?.common != nil && headers.branch != nil
                     }
+                    self.updateActions()
                 }
             }
             pending = work
@@ -504,7 +633,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func chooseFolder(_ sender: Any?) {
-        guard !creating, let headers = try? Headers.parse(input.editor.string), let window = workspace else { return }
+        guard !creating, !running, inspection == nil, let headers = try? Headers.parse(input.editor.string), let window = workspace else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -551,7 +680,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func createWorktree(_ sender: Any?) {
-        guard !creating, let headers = try? Headers.parse(input.editor.string),
+        guard !creating, !running, inspection == nil, let headers = try? Headers.parse(input.editor.string),
               let name = headers.project, let branch = headers.branch,
               let entry = projects[Context.alias(name)], let window = workspace else { return }
         let panel = NSSavePanel()
@@ -608,10 +737,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func setBusy(_ busy: Bool) {
         creating = busy
-        input.editor.isEditable = !busy
+        input.editor.isEditable = !busy && !running && inspection == nil
         chooseButton.isEnabled = false
         createButton.isEnabled = false
         if busy { footer.stringValue = "Updating project context…" }
+        updateActions()
     }
 
     private func presentError(_ error: Error) {
@@ -621,7 +751,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func dismiss() {
+        guard workspace?.attachedSheet == nil, modalDepth == 0 else { return }
         workspace?.orderOut(nil)
+        updateElapsedTimer()
         if let previousApp, !previousApp.isTerminated {
             previousApp.activate()
         }
@@ -629,6 +761,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { dismiss(); return false }
+
+    func windowDidResignKey(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.workspace, !window.isKeyWindow,
+                  window.attachedSheet == nil, self.modalDepth == 0, !self.creating else { return }
+            window.orderOut(nil)
+            self.updateElapsedTimer()
+        }
+    }
 
     @objc private func showAbout(_ sender: Any?) {
         let info = Bundle.main.infoDictionary ?? [:]
@@ -641,15 +782,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             .applicationName: appTitle,
             .applicationVersion: version,
             .version: build,
-            .credits: NSAttributedString(string: "Git: \(revision)\nBuilt: \(time)\nNative UI foundation — execution not connected.")
+            .credits: NSAttributedString(string: "Git: \(revision)\nBuilt: \(time)\nLocal clipboard-to-shell utility")
         ])
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        creating ? .terminateCancel : .terminateNow
+        if running || creating || rawCopyInProgress {
+            if let workspace, workspace.isVisible { NSSound.beep() }
+            return .terminateCancel
+        }
+        return .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        elapsedTimer?.invalidate()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
     }
 
