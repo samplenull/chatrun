@@ -56,7 +56,7 @@ final class MotionLab: NSObject {
     private let rail = CAGradientLayer()
     private let burst = CAGradientLayer()
     private let glyphs = CATextLayer()
-    private let pulse = CALayer()
+    private let outcomeSurface: WorkspaceSurface
     private let status: NSView
     private let defaults: UserDefaults
     private var active = false
@@ -76,7 +76,9 @@ final class MotionLab: NSObject {
     var follows: Bool { animating && active && features.contains(.follow) }
     var wantsBatch: Bool { animating && active && (batch != .none || follows) }
 
-    init(input: NSTextView, output: NSTextView, status: NSView, defaults: UserDefaults = .standard) {
+    init(input: NSTextView, output: NSTextView, status: NSView, outcomeSurface: WorkspaceSurface,
+         defaults: UserDefaults = .standard) {
+        self.outcomeSurface = outcomeSurface
         self.input = input
         self.output = output
         self.status = status
@@ -95,13 +97,10 @@ final class MotionLab: NSObject {
         focus.endPoint = CGPoint(x: 1, y: 0.5)
         focus.autoresizingMask = [.layerWidthSizable, .layerMinYMargin]
         left.layer?.addSublayer(focus)
-        for layer in [rail, burst, pulse] as [CALayer] {
+        for layer in [rail, burst] {
             layer.opacity = 0
             right.layer?.addSublayer(layer)
         }
-        pulse.borderWidth = 2
-        pulse.cornerRadius = 9
-        pulse.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         glyphs.opacity = 0
         right.layer?.addSublayer(glyphs)
         rail.colors = [NSColor.clear.cgColor, NSColor.systemIndigo.cgColor,
@@ -231,7 +230,7 @@ final class MotionLab: NSObject {
         defer { CATransaction.commit() }
         rail.removeAllAnimations()
         rail.opacity = 0
-        pulse.removeAllAnimations()
+        outcomeSurface.layer?.removeAnimation(forKey: "outcomeBorder")
         focus.removeAllAnimations()
         status.layer?.removeAnimation(forKey: "outcome")
         updateCaret()
@@ -297,21 +296,28 @@ final class MotionLab: NSObject {
     }
 
     func finish(_ outcome: RunRecord.Status) {
-        guard animating && features.contains(.result) else { return }
-        let color: NSColor
-        switch outcome {
-        case .succeeded: color = .systemGreen
-        case .failed: color = .systemRed
-        case .interrupted: color = .systemOrange
-        default: color = .systemGray
+        guard animating && features.contains(.result),
+              let layer = outcomeSurface.layer,
+              let color = WorkspaceAppearance.outcomeColor(outcome) else { return }
+        outcomeSurface.outcomeColor = color
+        outcomeSurface.updateLayer()
+        guard let settled = layer.borderColor else { return }
+        outcomeSurface.effectiveAppearance.performAsCurrentDrawingAppearance {
+            let bright = color.cgColor
+            let width = CAKeyframeAnimation(keyPath: "borderWidth")
+            width.values = [1, 4, 2.3, 3.2, 1]
+            width.keyTimes = [0, 0.16, 0.38, 0.55, 1]
+            width.duration = 0.85
+            let ink = CAKeyframeAnimation(keyPath: "borderColor")
+            ink.values = [settled, bright, color.withAlphaComponent(0.8).cgColor, bright, settled]
+            ink.keyTimes = width.keyTimes
+            ink.duration = width.duration
+            let group = CAAnimationGroup()
+            group.animations = [width, ink]
+            group.duration = width.duration
+            group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            layer.add(group, forKey: "outcomeBorder")
         }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        pulse.frame = right.bounds.insetBy(dx: 1, dy: 1)
-        pulse.borderColor = color.cgColor
-        pulse.opacity = 0
-        fade(pulse, from: 0.72, duration: 0.7)
-        CATransaction.commit()
         let settle = CABasicAnimation(keyPath: "transform.scale")
         settle.fromValue = 0.95
         settle.toValue = 1

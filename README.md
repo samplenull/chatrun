@@ -2,7 +2,7 @@
 
 A lightweight native macOS utility for running copied shell snippets and returning their output to AI conversations — without searching for a terminal tab.
 
-**Version 0.4.0 — Rich Output and workspace typography.** No Alfred, Python runtime, model, API key or cloud service is required. The original Alfred v0.1.8 prototype remains available in this repository: [Alfred instructions](README.alfred.md).
+**Version 0.4.1 — Persistent outcome borders and visible diagnostic gutter.** No Alfred, Python runtime, model, API key or cloud service is required. The original Alfred v0.1.8 prototype remains available in this repository: [Alfred instructions](README.alfred.md).
 
 ## Install from source
 
@@ -38,7 +38,7 @@ An optional Worktree header selects an exact local worktree by basename or path.
 
 ### Output and typography
 
-Output highlights Git references and changes, build progress, test results and diagnostics without modifying the saved log or copied report. Explicit ANSI colors take precedence. Warnings and errors receive a small gutter marker; the optional Outcome pulse briefly outlines the output at completion.
+Output highlights Git references and changes, build progress, test results and diagnostics without modifying the saved log or copied report. Explicit ANSI colors take precedence. Warnings and errors receive a small gutter marker; the Output border retains the run outcome until the next run or clear, including in History. The optional Outcome pulse briefly emphasizes the border before it settles; Reduce Motion and Effects off keep the static indicator.
 
 Right-click the menu bar icon and choose **Typography** to configure the shared Input and Output font family, style, size, line height, character spacing and ligatures. The optional Victor Mono preset uses an installed SemiBold face, 18 pt and 115% line height; system monospaced remains the default. Dev and Stable keep independent preferences.
 

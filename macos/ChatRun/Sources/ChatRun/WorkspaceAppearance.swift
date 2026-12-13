@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import ChatRunCore
 
 /// Small AppKit surfaces; resolve dynamic colors when the effective appearance changes.
 final class WorkspaceSurface: NSView {
@@ -9,6 +10,13 @@ final class WorkspaceSurface: NSView {
     #endif
     private let role: Role
     var statusColor: NSColor? { didSet { updateLayer() } }
+    var outcomeColor: NSColor? {
+        didSet {
+            guard oldValue != outcomeColor else { return }
+            layer?.removeAnimation(forKey: "outcomeBorder")
+            updateLayer()
+        }
+    }
 
     init(role: Role) {
         self.role = role
@@ -34,7 +42,11 @@ final class WorkspaceSurface: NSView {
                 layer?.cornerRadius = 12
                 layer?.masksToBounds = true
                 layer?.borderWidth = 1
-                layer?.borderColor = NSColor.labelColor.withAlphaComponent(dark ? 0.11 : 0.12).cgColor
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                layer?.borderColor = (outcomeColor?.withAlphaComponent(dark ? 0.70 : 0.78)
+                    ?? NSColor.labelColor.withAlphaComponent(dark ? 0.11 : 0.12)).cgColor
+                CATransaction.commit()
                 layer?.backgroundColor = (dark
                     ? NSColor(srgbRed: 0.115, green: 0.124, blue: 0.14, alpha: 1)
                     : NSColor.textBackgroundColor).cgColor
@@ -52,6 +64,15 @@ final class WorkspaceSurface: NSView {
 }
 
 enum WorkspaceAppearance {
+    static func outcomeColor(_ status: RunRecord.Status) -> NSColor? {
+        switch status {
+        case .succeeded: return .systemGreen
+        case .failed: return .systemRed
+        case .cancelled, .interrupted: return .systemOrange
+        default: return nil
+        }
+    }
+
     static func symbol(_ name: String, size: CGFloat = 14) -> NSImage? {
         NSImage(systemSymbolName: name, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: size, weight: .medium))
