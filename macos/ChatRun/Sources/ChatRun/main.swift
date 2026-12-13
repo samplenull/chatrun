@@ -140,6 +140,9 @@ private final class Pane: NSViewController {
         editor.autoresizingMask = [.width]
         editor.textContainer?.widthTracksTextView = true
         editor.textContainerInset = NSSize(width: 14, height: 14)
+        if !editable, let container = editor.textContainer {
+            container.replaceLayoutManager(OutputLayoutManager())
+        }
         editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         editor.textColor = .labelColor
         editor.insertionPointColor = .labelColor
@@ -244,6 +247,20 @@ private final class Pane: NSViewController {
            storage.isEqual(to: value.attributedSubstring(from: NSRange(location: 0, length: oldLength))) {
             if value.length > oldLength {
                 storage.append(value.attributedSubstring(from: NSRange(location: oldLength, length: value.length - oldLength)))
+            }
+        } else if oldLength <= value.length,
+                  storage.string == (value.string as NSString).substring(to: oldLength),
+                  oldLength > 0 {
+            // Completing a previously partial line may change its highlighting.
+            // Preserve the preceding layout instead of replacing the whole log.
+            let old = storage.string as NSString
+            let tail = old.lineRange(for: NSRange(location: oldLength - 1, length: 0))
+            let prefix = NSRange(location: 0, length: tail.location)
+            if storage.attributedSubstring(from: prefix).isEqual(to: value.attributedSubstring(from: prefix)) {
+                storage.replaceCharacters(in: tail, with: value.attributedSubstring(
+                    from: NSRange(location: tail.location, length: value.length - tail.location)))
+            } else {
+                storage.setAttributedString(value)
             }
         } else {
             storage.setAttributedString(value)
@@ -1344,10 +1361,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             text = NSMutableAttributedString(attributedString: OutputAppearance.attributed(data, truncated: truncated, fontSize: CGFloat(fontSize)))
         }
         if !running, let error = displayedRecord?.error {
+            let marker = text.length + 1
             text.append(NSAttributedString(string: "\n[runner error] " + error, attributes: [
                 .font: NSFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular),
-                .foregroundColor: NSColor.systemOrange
+                .foregroundColor: NSColor.systemRed
             ]))
+            text.addAttribute(.outputDiagnostic, value: NSColor.systemRed,
+                              range: NSRange(location: marker, length: 1))
         }
         output.display(text, duringRun: running || (inspection == nil && currentRecord != nil && !showingCompact))
     }

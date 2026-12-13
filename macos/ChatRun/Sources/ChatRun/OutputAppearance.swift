@@ -1,7 +1,59 @@
 import AppKit
 import ChatRunCore
 
+extension NSAttributedString.Key {
+    static let outputDiagnostic = NSAttributedString.Key("ChatRun.outputDiagnostic")
+}
+
+/// Draw a small gutter accent without adding characters or changing layout.
+final class OutputLayoutManager: NSLayoutManager {
+    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+        guard let storage = textStorage, glyphsToShow.length > 0 else { return }
+        let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        storage.enumerateAttribute(.outputDiagnostic, in: chars) { value, range, _ in
+            guard let color = value as? NSColor else { return }
+            let glyph = self.glyphIndexForCharacter(at: range.location)
+            let rect = self.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            color.setFill()
+            NSBezierPath(roundedRect: NSRect(x: origin.x - 8, y: origin.y + rect.minY + 2,
+                width: 2, height: max(2, rect.height - 4)), xRadius: 1, yRadius: 1).fill()
+        }
+    }
+}
+
 enum OutputAppearance {
+    private static let colors: [OutputHighlight.Role: NSColor] = {
+        let values: [(OutputHighlight.Role, UInt32, UInt32)] = [
+            (.error, 0xF08B91, 0xAB303B), (.warning, 0xE9C38B, 0x95520D),
+            (.success, 0x8ADDB0, 0x346B39), (.progress, 0x8BB7DF, 0x275AA8),
+            (.detail, 0x8FA5BA, 0x626F80), (.reference, 0xA3C8FE, 0x275AA8),
+            (.addition, 0x8ADDB0, 0x346B39), (.deletion, 0xF08B91, 0xAB303B),
+            (.modified, 0xE9C38B, 0x95520D)
+        ]
+        return Dictionary(uniqueKeysWithValues: values.map { role, dark, light in
+            (role, NSColor(name: nil) { appearance in
+                let hex = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+                return NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255,
+                    green: CGFloat((hex >> 8) & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1)
+            })
+        })
+    }()
+
+    private static func highlight(_ result: NSMutableAttributedString, compact: Bool = false) {
+        let presentation = OutputHighlight.classify(result.string, compact: compact)
+        for span in presentation.spans {
+            if let color = colors[span.role] {
+                result.addAttribute(.foregroundColor, value: color, range: span.range)
+            }
+        }
+        for marker in presentation.diagnostics {
+            if let color = colors[marker.role] {
+                result.addAttribute(.outputDiagnostic, value: color, range: marker.range)
+            }
+        }
+    }
+
     // Keep generated line labels and omissions visually separate from the log.
     private static let annotations = try! NSRegularExpression(pattern:
         #"(?m)^(?:\[.*\]$|\d+(?:–\d+ ×\d+)?: )"#)
@@ -15,6 +67,7 @@ enum OutputAppearance {
         for match in annotations.matches(in: text, range: range) {
             result.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: match.range)
         }
+        highlight(result, compact: true)
         return result
     }
 
@@ -27,8 +80,18 @@ enum OutputAppearance {
             ]))
         }
         if truncated { append("[Earlier output omitted · full raw log saved]\n", color: .secondaryLabelColor) }
+        var explicitColors: [(NSRange, NSColor)] = []
         for span in OutputText.spans(data) {
-            append(span.text, color: span.color.map(ansi) ?? .labelColor, bold: span.bold)
+            let start = result.length
+            append(span.text, color: .labelColor, bold: span.bold)
+            if let color = span.color {
+                explicitColors.append((NSRange(location: start, length: result.length - start), ansi(color)))
+            }
+        }
+        highlight(result)
+        // The tool's explicit ANSI color always takes precedence.
+        for (range, color) in explicitColors {
+            result.addAttribute(.foregroundColor, value: color, range: range)
         }
         return result
     }
