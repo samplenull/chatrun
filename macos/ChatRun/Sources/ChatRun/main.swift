@@ -918,10 +918,18 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         let alert = NSAlert()
                         alert.messageText = "Create Git worktree?"
                         alert.informativeText = "Project: \(name)\nBranch: \(branch)\nPath: \(path)\n\nThis changes Git state but does not run the clipboard script."
-                        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 26))
+                        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
+                        // Keep display names separate from the exact Git refs.
+                        func addChoice(_ title: String, value: String) {
+                            picker.addItem(withTitle: title)
+                            picker.lastItem?.representedObject = value
+                        }
                         if !options.localExists {
                             if !options.remotes.isEmpty {
-                                picker.addItems(withTitles: options.remotes)
+                                for remote in options.remotes {
+                                    addChoice("\(remote)/\(branch)", value: remote)
+                                }
+                                if let origin = options.remotes.firstIndex(of: "origin") { picker.selectItem(at: origin) }
                                 alert.informativeText += "\nCreate a local tracking branch from the selected fetched remote."
                             } else {
                                 guard !options.bases.isEmpty else {
@@ -930,9 +938,25 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                                     return
                                 }
                                 picker.addItem(withTitle: "Choose base branch…")
-                                picker.addItems(withTitles: options.bases)
-                                picker.selectItem(at: 0)
-                                alert.informativeText += "\nCreate a new local branch from an explicitly chosen base."
+                                let preferred = ["refs/heads/main", "refs/remotes/origin/main",
+                                                 "refs/heads/master", "refs/remotes/origin/master"]
+                                let primary = preferred.first(where: { options.bases.contains($0) })
+                                if let primary {
+                                    let prefix = primary.hasPrefix("refs/heads/") ? "refs/heads/" : "refs/remotes/"
+                                    addChoice(String(primary.dropFirst(prefix.count)) + "  ·  Default", value: primary)
+                                }
+                                for (title, prefix) in [("Local branches", "refs/heads/"), ("Remote branches", "refs/remotes/")] {
+                                    let refs = options.bases.filter { $0 != primary && $0.hasPrefix(prefix) }
+                                    if !refs.isEmpty {
+                                        picker.menu?.addItem(.separator())
+                                        picker.menu?.addItem(.sectionHeader(title: title))
+                                        for ref in refs {
+                                            addChoice(String(ref.dropFirst(prefix.count)), value: ref)
+                                        }
+                                    }
+                                }
+                                picker.selectItem(at: primary == nil ? 0 : 1)
+                                alert.informativeText += "\nCreate a new local branch. If it already exists on GitHub, cancel and fetch first."
                             }
                             alert.accessoryView = picker
                         }
@@ -940,14 +964,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         alert.addButton(withTitle: "Cancel")
                         alert.beginSheetModal(for: window) { response in
                             guard response == .alertFirstButtonReturn else { self.setBusy(false); self.refreshContext(); return }
-                            let remote = options.remotes.isEmpty ? nil : picker.titleOfSelectedItem
+                            let choice = picker.selectedItem?.representedObject as? String
+                            let remote = options.remotes.isEmpty ? nil : choice
                             let needsBase = !options.localExists && options.remotes.isEmpty
-                            guard !needsBase || picker.indexOfSelectedItem > 0 else {
+                            guard options.localExists || choice != nil else {
                                 self.setBusy(false); self.refreshContext()
                                 self.presentError(ContextError("Choose the base branch explicitly."))
                                 return
                             }
-                            let base = needsBase ? picker.titleOfSelectedItem : nil
+                            let base = needsBase ? choice : nil
                             self.contextQueue.async {
                                 let result = Result { try Context.createWorktree(project: entry, headers: headers, destination: path, remote: remote, baseRef: base) }
                                 DispatchQueue.main.async {
