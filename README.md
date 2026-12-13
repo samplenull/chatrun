@@ -2,7 +2,7 @@
 
 A lightweight native macOS utility for running copied shell snippets and returning their output to AI conversations — without searching for a terminal tab.
 
-**Version 0.3.0 — workspace motion and streaming improvements.** No Alfred, Python runtime, model, API key or cloud service is required. The original Alfred v0.1.8 prototype remains available in this repository: [Alfred instructions](README.alfred.md).
+**Version 0.4.0 — Rich Output and workspace typography.** No Alfred, Python runtime, model, API key or cloud service is required. The original Alfred v0.1.8 prototype remains available in this repository: [Alfred instructions](README.alfred.md).
 
 ## Install from source
 
@@ -35,6 +35,14 @@ git status --short
 ```
 
 An optional Worktree header selects an exact local worktree by basename or path. Project aliases are explicitly registered. Worktree and Branch must agree; unresolved or conflicting context blocks execution. Headerless snippets require a fresh explicit folder choice.
+
+### Output and typography
+
+Output highlights Git references and changes, build progress, test results and diagnostics without modifying the saved log or copied report. Explicit ANSI colors take precedence. Warnings and errors receive a small gutter marker; the optional Outcome pulse briefly outlines the output at completion.
+
+Right-click the menu bar icon and choose **Typography** to configure the shared Input and Output font family, style, size, line height, character spacing and ligatures. The optional Victor Mono preset uses an installed SemiBold face, 18 pt and 115% line height; system monospaced remains the default. Dev and Stable keep independent preferences.
+
+The worktree creation dialog groups local and fetched remote branches and prefers main for a new branch. Fetch first when the requested branch already exists on a remote.
 
 ### Compact reports
 
