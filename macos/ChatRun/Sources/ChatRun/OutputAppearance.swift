@@ -58,11 +58,10 @@ enum OutputAppearance {
     private static let annotations = try! NSRegularExpression(pattern:
         #"(?m)^(?:\[.*\]$|\d+(?:–\d+ ×\d+)?: )"#)
 
-    static func compact(_ text: String, fontSize: CGFloat) -> NSMutableAttributedString {
-        let result = NSMutableAttributedString(string: text, attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular),
-            .foregroundColor: NSColor.labelColor
-        ])
+    static func compact(_ text: String, typography: WorkspaceTypography) -> NSMutableAttributedString {
+        var attributes = typography.attributes()
+        attributes[.foregroundColor] = NSColor.labelColor
+        let result = NSMutableAttributedString(string: text, attributes: attributes)
         let range = NSRange(location: 0, length: result.length)
         for match in annotations.matches(in: text, range: range) {
             result.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: match.range)
@@ -71,13 +70,14 @@ enum OutputAppearance {
         return result
     }
 
-    static func attributed(_ data: Data, truncated: Bool, fontSize: CGFloat) -> NSAttributedString {
+    static func attributed(_ data: Data, truncated: Bool, typography: WorkspaceTypography) -> NSAttributedString {
         let result = NSMutableAttributedString(string: "")
+        let regular = typography.attributes()
+        let emphasized = typography.attributes(bold: true)
         func append(_ text: String, color: NSColor, bold: Bool = false) {
-            result.append(NSAttributedString(string: text, attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: fontSize, weight: bold ? .semibold : .regular),
-                .foregroundColor: color
-            ]))
+            var attributes = bold ? emphasized : regular
+            attributes[.foregroundColor] = color
+            result.append(NSAttributedString(string: text, attributes: attributes))
         }
         if truncated { append("[Earlier output omitted · full raw log saved]\n", color: .secondaryLabelColor) }
         var explicitColors: [(NSRange, NSColor)] = []

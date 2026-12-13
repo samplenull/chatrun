@@ -333,7 +333,11 @@ final class MotionLab: NSObject {
     func landed(delta: CGFloat) {
         guard active, animating, output.selectedRange().length == 0,
               let scroll = output.enclosingScrollView, let window = output.window else { return }
-        let height = output.font.map { ceil($0.pointSize * 1.3) } ?? 20
+        let height = output.font.map { font in
+            let natural = output.layoutManager?.defaultLineHeight(for: font) ?? ceil(font.pointSize * 1.3)
+            let multiplier = output.defaultParagraphStyle?.lineHeightMultiple ?? 1
+            return ceil(natural * max(1, multiplier))
+        } ?? 20
         if follows && delta > 0 && delta < height * 3 {
             // Model position commits synchronously. Only ease a few points of visual displacement.
             let ease = CABasicAnimation(keyPath: "transform.translation.y")

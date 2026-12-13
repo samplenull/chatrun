@@ -360,8 +360,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var revision = 0
     private var creating = false
     private var appearance: Appearance = .system
-    private let fontSizes = [12, 13, 14, 15, 16, 18, 20, 22]
-    private var fontSize = 15
+    private var typography = WorkspaceTypography()
+    private lazy var installedFaces = WorkspaceTypography.installedFaces()
     private var supportDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(appTitle, isDirectory: true)
@@ -380,8 +380,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         NSApp.setActivationPolicy(.accessory)
         appearance = Appearance(rawValue: UserDefaults.standard.integer(forKey: "appearance")) ?? .system
         NSApp.appearance = appearance.value
-        let savedSize = UserDefaults.standard.integer(forKey: "editorFontSize")
-        if fontSizes.contains(savedSize) { fontSize = savedSize }
+        typography = WorkspaceTypography()
         do { projects = try store.load() } catch { registryError = error.localizedDescription }
         let directory = supportDirectory
         contextQueue.async { [self] in
@@ -485,15 +484,74 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         appearanceItem.submenu = appearances
         menu.addItem(appearanceItem)
-        let fontItem = NSMenuItem(title: "Editor Font Size", action: nil, keyEquivalent: "")
+        let fontItem = NSMenuItem(title: "Typography", action: nil, keyEquivalent: "")
+        let typographyMenu = NSMenu()
+        let preset = item("Victor Mono · 18 pt · 115%", #selector(useVictorPreset(_:)))
+        preset.isEnabled = WorkspaceTypography.victorPreset(in: installedFaces) != nil
+        typographyMenu.addItem(preset)
+        typographyMenu.addItem(item("Reset Typography", #selector(resetTypography(_:))))
+        typographyMenu.addItem(.separator())
+
+        let familyItem = NSMenuItem(title: "Font Family & Style", action: nil, keyEquivalent: "")
+        let families = NSMenu()
+        let systemFont = item("System Monospaced", #selector(changeFontFace(_:)))
+        systemFont.representedObject = WorkspaceTypography.system
+        systemFont.state = typography.face.isEmpty ? .on : .off
+        families.addItem(systemFont)
+        let grouped = Dictionary(grouping: installedFaces, by: \.family)
+        for family in grouped.keys.sorted(by: { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }) {
+            let familyChoice = NSMenuItem(title: family, action: nil, keyEquivalent: "")
+            let styles = NSMenu()
+            for face in grouped[family] ?? [] {
+                let option = item(face.style, #selector(changeFontFace(_:)))
+                option.representedObject = face.name
+                option.state = typography.face == face.name ? .on : .off
+                styles.addItem(option)
+            }
+            familyChoice.submenu = styles
+            familyChoice.state = grouped[family]?.contains(where: { $0.name == typography.face }) == true ? .on : .off
+            families.addItem(familyChoice)
+        }
+        familyItem.submenu = families
+        typographyMenu.addItem(familyItem)
+
+        let sizeItem = NSMenuItem(title: "Font Size", action: nil, keyEquivalent: "")
         let sizes = NSMenu()
-        for size in fontSizes {
+        for size in WorkspaceTypography.sizes {
             let option = item("\(size) pt", #selector(changeFontSize(_:)))
             option.tag = size
-            option.state = fontSize == size ? .on : .off
+            option.state = typography.size == size ? .on : .off
             sizes.addItem(option)
         }
-        fontItem.submenu = sizes
+        sizeItem.submenu = sizes
+        typographyMenu.addItem(sizeItem)
+
+        let spacingItem = NSMenuItem(title: "Line Height", action: nil, keyEquivalent: "")
+        let spacings = NSMenu()
+        for spacing in WorkspaceTypography.spacings {
+            let option = item("\(spacing)%", #selector(changeLineSpacing(_:)))
+            option.tag = spacing
+            option.state = typography.spacing == spacing ? .on : .off
+            spacings.addItem(option)
+        }
+        spacingItem.submenu = spacings
+        typographyMenu.addItem(spacingItem)
+
+        let trackingItem = NSMenuItem(title: "Character Spacing", action: nil, keyEquivalent: "")
+        let tracking = NSMenu()
+        for (index, value) in WorkspaceTypography.trackingValues.enumerated() {
+            let option = item(value == 0 ? "Default" : "+\(value) pt", #selector(changeTracking(_:)))
+            option.tag = index
+            option.state = typography.tracking == value ? .on : .off
+            tracking.addItem(option)
+        }
+        trackingItem.submenu = tracking
+        typographyMenu.addItem(trackingItem)
+
+        let ligatures = item("Use Ligatures", #selector(toggleLigatures(_:)))
+        ligatures.state = typography.ligatures ? .on : .off
+        typographyMenu.addItem(ligatures)
+        fontItem.submenu = typographyMenu
         menu.addItem(fontItem)
         if shortcut == nil {
             let message = NSMenuItem(title: "Shortcut unavailable", action: nil, keyEquivalent: "")
@@ -521,17 +579,65 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func changeFontSize(_ sender: NSMenuItem) {
-        guard fontSizes.contains(sender.tag) else { return }
-        fontSize = sender.tag
-        UserDefaults.standard.set(fontSize, forKey: "editorFontSize")
-        applyFontSize()
+        guard WorkspaceTypography.sizes.contains(sender.tag) else { return }
+        typography.size = sender.tag
+        typographyChanged()
+    }
+
+    @objc private func changeFontFace(_ sender: NSMenuItem) {
+        guard let face = sender.representedObject as? String,
+              face.isEmpty || installedFaces.contains(where: { $0.name == face }) else { return }
+        typography.face = face
+        typographyChanged()
+    }
+
+    @objc private func changeLineSpacing(_ sender: NSMenuItem) {
+        guard WorkspaceTypography.spacings.contains(sender.tag) else { return }
+        typography.spacing = sender.tag
+        typographyChanged()
+    }
+
+    @objc private func changeTracking(_ sender: NSMenuItem) {
+        guard WorkspaceTypography.trackingValues.indices.contains(sender.tag) else { return }
+        typography.tracking = WorkspaceTypography.trackingValues[sender.tag]
+        typographyChanged()
+    }
+
+    @objc private func toggleLigatures(_ sender: NSMenuItem) {
+        typography.ligatures.toggle()
+        typographyChanged()
+    }
+
+    @objc private func useVictorPreset(_ sender: NSMenuItem) {
+        guard let face = WorkspaceTypography.victorPreset(in: installedFaces) else { return }
+        typography.face = face.name
+        typography.size = 18
+        typography.spacing = 115
+        typography.tracking = 0
+        typography.ligatures = true
+        typographyChanged()
+    }
+
+    @objc private func resetTypography(_ sender: NSMenuItem) {
+        typography.face = WorkspaceTypography.system
+        typography.size = 15
+        typography.spacing = 100
+        typography.tracking = 0
+        typography.ligatures = false
+        typographyChanged()
+    }
+
+    private func typographyChanged() {
+        typography.save()
+        if workspace != nil { applyFontSize() }
         rebuildMenu()
     }
 
     private func applyFontSize() {
-        for pane in [input, output] {
-            pane.editor.font = .monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular)
-        }
+        typography.apply(to: input.editor)
+        // The output renderer applies per-span font traits; don't overwrite them here.
+        output.editor.font = typography.font
+        output.editor.defaultParagraphStyle = typography.paragraph
         if captured { highlightScript(input.editor.string) }
         if workspace != nil { renderCurrentOutput() }
     }
@@ -735,6 +841,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         showWorkspace()
         clipboardError = snapshot == nil ? "Clipboard has no readable text." : nil
         input.editor.string = snapshot ?? ""
+        typography.apply(to: input.editor)
         input.editor.undoManager?.removeAllActions()
         input.editor.setSelectedRange(NSRange(location: 0, length: 0))
         input.editor.scrollRangeToVisible(NSRange(location: 0, length: 0))
@@ -1382,18 +1489,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let text: NSMutableAttributedString
         if showingCompact {
             let content = compactOutput?.text ?? "Reading saved output…"
-            text = OutputAppearance.compact(content, fontSize: CGFloat(fontSize))
+            text = OutputAppearance.compact(content, typography: typography)
         } else {
             let data = inspection == nil ? currentData : inspectionData
             let truncated = inspection == nil ? currentTruncated : inspectionTruncated
-            text = NSMutableAttributedString(attributedString: OutputAppearance.attributed(data, truncated: truncated, fontSize: CGFloat(fontSize)))
+            text = NSMutableAttributedString(attributedString: OutputAppearance.attributed(data, truncated: truncated, typography: typography))
         }
         if !running, let error = displayedRecord?.error {
             let marker = text.length + 1
-            text.append(NSAttributedString(string: "\n[runner error] " + error, attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular),
-                .foregroundColor: NSColor.systemRed
-            ]))
+            var attributes = typography.attributes()
+            attributes[.foregroundColor] = NSColor.systemRed
+            text.append(NSAttributedString(string: "\n[runner error] " + error, attributes: attributes))
             text.addAttribute(.outputDiagnostic, value: NSColor.systemRed,
                               range: NSRange(location: marker, length: 1))
         }
@@ -1607,6 +1713,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     self.inspectionTruncated = truncated
                     self.rebuildHistory()
                     self.input.editor.string = script
+                    self.typography.apply(to: self.input.editor)
                     self.highlightScript(script)
                     self.setBusy(false)
                     self.input.editor.isEditable = false
@@ -1631,6 +1738,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         inspectionData = Data()
         inspectionTruncated = false
         input.editor.string = savedDraft ?? ""
+        typography.apply(to: input.editor)
         savedDraft = nil
         input.editor.isEditable = true
         completionFocus = currentRecord != nil
@@ -1670,6 +1778,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         self.clearResult()
                         self.captured = false
                         self.input.editor.string = ""
+                        self.typography.apply(to: self.input.editor)
                         self.chosen = nil
                         self.lastHeaders = nil
                         self.target = nil
