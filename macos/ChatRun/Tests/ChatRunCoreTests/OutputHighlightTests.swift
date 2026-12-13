@@ -40,6 +40,12 @@ final class OutputHighlightTests: XCTestCase {
         XCTAssertTrue(matches(" M not a git status\n").isEmpty)
         XCTAssertTrue(OutputHighlight.classify("0 errors, 0 failures\nerror handling enabled\n").diagnostics.isEmpty)
     }
+    func testFailureCountsAndExplicitFailureMarkers() {
+        let clean = "Executed 4 tests, with 0 failures (0 unexpected)\n0 errors, 0 warnings\n"
+        XCTAssertTrue(OutputHighlight.classify(clean).diagnostics.isEmpty)
+        let failed = "Executed 4 tests, with 2 failures\n10 errors\nFAIL: example\nFAILURES!\n"
+        XCTAssertEqual(OutputHighlight.classify(failed).diagnostics.map(\.role), [.error, .error, .error, .error])
+    }
     func testLongRowsAndUnicodeRanges() {
         let log = String(repeating: "x", count: 5000) + "\n🧪 error: bad\n"
         let result = OutputHighlight.classify(log)
