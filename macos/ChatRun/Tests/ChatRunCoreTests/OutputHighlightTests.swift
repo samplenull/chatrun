@@ -26,6 +26,12 @@ final class OutputHighlightTests: XCTestCase {
         XCTAssertTrue(values.contains { $0.0 == "+print(\"error: example\")" && $0.1 == .addition })
         XCTAssertEqual(OutputHighlight.classify(log).diagnostics.map(\.role), [.error])
     }
+    func testGitLogRefs() {
+        let values = matches("> 6bfc7a8 (origin/main, origin/HEAD) Merge workspace\n< abc1234 Local commit\n")
+        XCTAssertTrue(values.contains { $0.0 == "6bfc7a8" && $0.1 == .detail })
+        XCTAssertTrue(values.contains { $0.0 == "abc1234" && $0.1 == .detail })
+        XCTAssertTrue(values.contains { $0.0 == "(origin/main, origin/HEAD)" && $0.1 == .reference })
+    }
     func testCompactAndFalsePositives() {
         let log = "[Compact · folded output]\n1: 0 warnings\n2–4 ×3: warning: deprecated\n5: /tmp/error.log\n6: 🧪 complete"
         let result = OutputHighlight.classify(log, compact: true)

@@ -140,8 +140,11 @@ private final class Pane: NSViewController {
         editor.autoresizingMask = [.width]
         editor.textContainer?.widthTracksTextView = true
         editor.textContainerInset = NSSize(width: 14, height: 14)
-        if !editable, let container = editor.textContainer {
-            container.replaceLayoutManager(OutputLayoutManager())
+        if !editable {
+            // Accessing layoutManager explicitly opts into TextKit 1 on modern macOS.
+            if editor.layoutManager != nil, let container = editor.textContainer {
+                container.replaceLayoutManager(OutputLayoutManager())
+            }
         }
         editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         editor.textColor = .labelColor
