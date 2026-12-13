@@ -27,7 +27,7 @@ if [[ "$MODE" == stable ]]; then
   ID=com.samplenull.chatrun
   CONFIG=release
 fi
-VERSION=0.3.0
+VERSION=0.4.0
 BUILD="$(git -C "$ROOT" rev-list --count HEAD)"
 COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
 BRANCH="$(git -C "$ROOT" symbolic-ref --quiet --short HEAD || printf detached)"

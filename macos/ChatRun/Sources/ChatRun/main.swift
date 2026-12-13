@@ -140,6 +140,12 @@ private final class Pane: NSViewController {
         editor.autoresizingMask = [.width]
         editor.textContainer?.widthTracksTextView = true
         editor.textContainerInset = NSSize(width: 14, height: 14)
+        if !editable {
+            // Accessing layoutManager explicitly opts into TextKit 1 on modern macOS.
+            if editor.layoutManager != nil, let container = editor.textContainer {
+                container.replaceLayoutManager(OutputLayoutManager())
+            }
+        }
         editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         editor.textColor = .labelColor
         editor.insertionPointColor = .labelColor
@@ -245,6 +251,20 @@ private final class Pane: NSViewController {
             if value.length > oldLength {
                 storage.append(value.attributedSubstring(from: NSRange(location: oldLength, length: value.length - oldLength)))
             }
+        } else if oldLength <= value.length,
+                  storage.string == (value.string as NSString).substring(to: oldLength),
+                  oldLength > 0 {
+            // Completing a previously partial line may change its highlighting.
+            // Preserve the preceding layout instead of replacing the whole log.
+            let old = storage.string as NSString
+            let tail = old.lineRange(for: NSRange(location: oldLength - 1, length: 0))
+            let prefix = NSRange(location: 0, length: tail.location)
+            if storage.attributedSubstring(from: prefix).isEqual(to: value.attributedSubstring(from: prefix)) {
+                storage.replaceCharacters(in: tail, with: value.attributedSubstring(
+                    from: NSRange(location: tail.location, length: value.length - tail.location)))
+            } else {
+                storage.setAttributedString(value)
+            }
         } else {
             storage.setAttributedString(value)
         }
@@ -340,8 +360,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var revision = 0
     private var creating = false
     private var appearance: Appearance = .system
-    private let fontSizes = [12, 13, 14, 15, 16, 18, 20, 22]
-    private var fontSize = 15
+    private var typography = WorkspaceTypography()
+    private lazy var installedFaces = WorkspaceTypography.installedFaces()
     private var supportDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(appTitle, isDirectory: true)
@@ -360,8 +380,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         NSApp.setActivationPolicy(.accessory)
         appearance = Appearance(rawValue: UserDefaults.standard.integer(forKey: "appearance")) ?? .system
         NSApp.appearance = appearance.value
-        let savedSize = UserDefaults.standard.integer(forKey: "editorFontSize")
-        if fontSizes.contains(savedSize) { fontSize = savedSize }
+        typography = WorkspaceTypography()
         do { projects = try store.load() } catch { registryError = error.localizedDescription }
         let directory = supportDirectory
         contextQueue.async { [self] in
@@ -465,15 +484,74 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         appearanceItem.submenu = appearances
         menu.addItem(appearanceItem)
-        let fontItem = NSMenuItem(title: "Editor Font Size", action: nil, keyEquivalent: "")
+        let fontItem = NSMenuItem(title: "Typography", action: nil, keyEquivalent: "")
+        let typographyMenu = NSMenu()
+        let preset = item("Victor Mono · 18 pt · 115%", #selector(useVictorPreset(_:)))
+        preset.isEnabled = WorkspaceTypography.victorPreset(in: installedFaces) != nil
+        typographyMenu.addItem(preset)
+        typographyMenu.addItem(item("Reset Typography", #selector(resetTypography(_:))))
+        typographyMenu.addItem(.separator())
+
+        let familyItem = NSMenuItem(title: "Font Family & Style", action: nil, keyEquivalent: "")
+        let families = NSMenu()
+        let systemFont = item("System Monospaced", #selector(changeFontFace(_:)))
+        systemFont.representedObject = WorkspaceTypography.system
+        systemFont.state = typography.face.isEmpty ? .on : .off
+        families.addItem(systemFont)
+        let grouped = Dictionary(grouping: installedFaces, by: \.family)
+        for family in grouped.keys.sorted(by: { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }) {
+            let familyChoice = NSMenuItem(title: family, action: nil, keyEquivalent: "")
+            let styles = NSMenu()
+            for face in grouped[family] ?? [] {
+                let option = item(face.style, #selector(changeFontFace(_:)))
+                option.representedObject = face.name
+                option.state = typography.face == face.name ? .on : .off
+                styles.addItem(option)
+            }
+            familyChoice.submenu = styles
+            familyChoice.state = grouped[family]?.contains(where: { $0.name == typography.face }) == true ? .on : .off
+            families.addItem(familyChoice)
+        }
+        familyItem.submenu = families
+        typographyMenu.addItem(familyItem)
+
+        let sizeItem = NSMenuItem(title: "Font Size", action: nil, keyEquivalent: "")
         let sizes = NSMenu()
-        for size in fontSizes {
+        for size in WorkspaceTypography.sizes {
             let option = item("\(size) pt", #selector(changeFontSize(_:)))
             option.tag = size
-            option.state = fontSize == size ? .on : .off
+            option.state = typography.size == size ? .on : .off
             sizes.addItem(option)
         }
-        fontItem.submenu = sizes
+        sizeItem.submenu = sizes
+        typographyMenu.addItem(sizeItem)
+
+        let spacingItem = NSMenuItem(title: "Line Height", action: nil, keyEquivalent: "")
+        let spacings = NSMenu()
+        for spacing in WorkspaceTypography.spacings {
+            let option = item("\(spacing)%", #selector(changeLineSpacing(_:)))
+            option.tag = spacing
+            option.state = typography.spacing == spacing ? .on : .off
+            spacings.addItem(option)
+        }
+        spacingItem.submenu = spacings
+        typographyMenu.addItem(spacingItem)
+
+        let trackingItem = NSMenuItem(title: "Character Spacing", action: nil, keyEquivalent: "")
+        let tracking = NSMenu()
+        for (index, value) in WorkspaceTypography.trackingValues.enumerated() {
+            let option = item(value == 0 ? "Default" : "+\(value) pt", #selector(changeTracking(_:)))
+            option.tag = index
+            option.state = typography.tracking == value ? .on : .off
+            tracking.addItem(option)
+        }
+        trackingItem.submenu = tracking
+        typographyMenu.addItem(trackingItem)
+
+        let ligatures = item("Use Ligatures", #selector(toggleLigatures(_:)))
+        ligatures.state = typography.ligatures ? .on : .off
+        typographyMenu.addItem(ligatures)
+        fontItem.submenu = typographyMenu
         menu.addItem(fontItem)
         if shortcut == nil {
             let message = NSMenuItem(title: "Shortcut unavailable", action: nil, keyEquivalent: "")
@@ -501,17 +579,65 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func changeFontSize(_ sender: NSMenuItem) {
-        guard fontSizes.contains(sender.tag) else { return }
-        fontSize = sender.tag
-        UserDefaults.standard.set(fontSize, forKey: "editorFontSize")
-        applyFontSize()
+        guard WorkspaceTypography.sizes.contains(sender.tag) else { return }
+        typography.size = sender.tag
+        typographyChanged()
+    }
+
+    @objc private func changeFontFace(_ sender: NSMenuItem) {
+        guard let face = sender.representedObject as? String,
+              face.isEmpty || installedFaces.contains(where: { $0.name == face }) else { return }
+        typography.face = face
+        typographyChanged()
+    }
+
+    @objc private func changeLineSpacing(_ sender: NSMenuItem) {
+        guard WorkspaceTypography.spacings.contains(sender.tag) else { return }
+        typography.spacing = sender.tag
+        typographyChanged()
+    }
+
+    @objc private func changeTracking(_ sender: NSMenuItem) {
+        guard WorkspaceTypography.trackingValues.indices.contains(sender.tag) else { return }
+        typography.tracking = WorkspaceTypography.trackingValues[sender.tag]
+        typographyChanged()
+    }
+
+    @objc private func toggleLigatures(_ sender: NSMenuItem) {
+        typography.ligatures.toggle()
+        typographyChanged()
+    }
+
+    @objc private func useVictorPreset(_ sender: NSMenuItem) {
+        guard let face = WorkspaceTypography.victorPreset(in: installedFaces) else { return }
+        typography.face = face.name
+        typography.size = 18
+        typography.spacing = 115
+        typography.tracking = 0
+        typography.ligatures = true
+        typographyChanged()
+    }
+
+    @objc private func resetTypography(_ sender: NSMenuItem) {
+        typography.face = WorkspaceTypography.system
+        typography.size = 15
+        typography.spacing = 100
+        typography.tracking = 0
+        typography.ligatures = false
+        typographyChanged()
+    }
+
+    private func typographyChanged() {
+        typography.save()
+        if workspace != nil { applyFontSize() }
         rebuildMenu()
     }
 
     private func applyFontSize() {
-        for pane in [input, output] {
-            pane.editor.font = .monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular)
-        }
+        typography.apply(to: input.editor)
+        // The output renderer applies per-span font traits; don't overwrite them here.
+        output.editor.font = typography.font
+        output.editor.defaultParagraphStyle = typography.paragraph
         if captured { highlightScript(input.editor.string) }
         if workspace != nil { renderCurrentOutput() }
     }
@@ -715,6 +841,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         showWorkspace()
         clipboardError = snapshot == nil ? "Clipboard has no readable text." : nil
         input.editor.string = snapshot ?? ""
+        typography.apply(to: input.editor)
         input.editor.undoManager?.removeAllActions()
         input.editor.setSelectedRange(NSRange(location: 0, length: 0))
         input.editor.scrollRangeToVisible(NSRange(location: 0, length: 0))
@@ -898,10 +1025,18 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         let alert = NSAlert()
                         alert.messageText = "Create Git worktree?"
                         alert.informativeText = "Project: \(name)\nBranch: \(branch)\nPath: \(path)\n\nThis changes Git state but does not run the clipboard script."
-                        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 26))
+                        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
+                        // Keep display names separate from the exact Git refs.
+                        func addChoice(_ title: String, value: String) {
+                            picker.addItem(withTitle: title)
+                            picker.lastItem?.representedObject = value
+                        }
                         if !options.localExists {
                             if !options.remotes.isEmpty {
-                                picker.addItems(withTitles: options.remotes)
+                                for remote in options.remotes {
+                                    addChoice("\(remote)/\(branch)", value: remote)
+                                }
+                                if let origin = options.remotes.firstIndex(of: "origin") { picker.selectItem(at: origin) }
                                 alert.informativeText += "\nCreate a local tracking branch from the selected fetched remote."
                             } else {
                                 guard !options.bases.isEmpty else {
@@ -910,9 +1045,25 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                                     return
                                 }
                                 picker.addItem(withTitle: "Choose base branch…")
-                                picker.addItems(withTitles: options.bases)
-                                picker.selectItem(at: 0)
-                                alert.informativeText += "\nCreate a new local branch from an explicitly chosen base."
+                                let preferred = ["refs/heads/main", "refs/remotes/origin/main",
+                                                 "refs/heads/master", "refs/remotes/origin/master"]
+                                let primary = preferred.first(where: { options.bases.contains($0) })
+                                if let primary {
+                                    let prefix = primary.hasPrefix("refs/heads/") ? "refs/heads/" : "refs/remotes/"
+                                    addChoice(String(primary.dropFirst(prefix.count)) + "  ·  Default", value: primary)
+                                }
+                                for (title, prefix) in [("Local branches", "refs/heads/"), ("Remote branches", "refs/remotes/")] {
+                                    let refs = options.bases.filter { $0 != primary && $0.hasPrefix(prefix) }
+                                    if !refs.isEmpty {
+                                        picker.menu?.addItem(.separator())
+                                        picker.menu?.addItem(.sectionHeader(title: title))
+                                        for ref in refs {
+                                            addChoice(String(ref.dropFirst(prefix.count)), value: ref)
+                                        }
+                                    }
+                                }
+                                picker.selectItem(at: primary == nil ? 0 : 1)
+                                alert.informativeText += "\nCreate a new local branch. If it already exists on GitHub, cancel and fetch first."
                             }
                             alert.accessoryView = picker
                         }
@@ -920,14 +1071,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         alert.addButton(withTitle: "Cancel")
                         alert.beginSheetModal(for: window) { response in
                             guard response == .alertFirstButtonReturn else { self.setBusy(false); self.refreshContext(); return }
-                            let remote = options.remotes.isEmpty ? nil : picker.titleOfSelectedItem
+                            let choice = picker.selectedItem?.representedObject as? String
+                            let remote = options.remotes.isEmpty ? nil : choice
                             let needsBase = !options.localExists && options.remotes.isEmpty
-                            guard !needsBase || picker.indexOfSelectedItem > 0 else {
+                            guard options.localExists || choice != nil else {
                                 self.setBusy(false); self.refreshContext()
                                 self.presentError(ContextError("Choose the base branch explicitly."))
                                 return
                             }
-                            let base = needsBase ? picker.titleOfSelectedItem : nil
+                            let base = needsBase ? choice : nil
                             self.contextQueue.async {
                                 let result = Result { try Context.createWorktree(project: entry, headers: headers, destination: path, remote: remote, baseRef: base) }
                                 DispatchQueue.main.async {
@@ -1337,17 +1489,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let text: NSMutableAttributedString
         if showingCompact {
             let content = compactOutput?.text ?? "Reading saved output…"
-            text = OutputAppearance.compact(content, fontSize: CGFloat(fontSize))
+            text = OutputAppearance.compact(content, typography: typography)
         } else {
             let data = inspection == nil ? currentData : inspectionData
             let truncated = inspection == nil ? currentTruncated : inspectionTruncated
-            text = NSMutableAttributedString(attributedString: OutputAppearance.attributed(data, truncated: truncated, fontSize: CGFloat(fontSize)))
+            text = NSMutableAttributedString(attributedString: OutputAppearance.attributed(data, truncated: truncated, typography: typography))
         }
         if !running, let error = displayedRecord?.error {
-            text.append(NSAttributedString(string: "\n[runner error] " + error, attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular),
-                .foregroundColor: NSColor.systemOrange
-            ]))
+            let marker = text.length + 1
+            var attributes = typography.attributes()
+            attributes[.foregroundColor] = NSColor.systemRed
+            text.append(NSAttributedString(string: "\n[runner error] " + error, attributes: attributes))
+            text.addAttribute(.outputDiagnostic, value: NSColor.systemRed,
+                              range: NSRange(location: marker, length: 1))
         }
         output.display(text, duringRun: running || (inspection == nil && currentRecord != nil && !showingCompact))
     }
@@ -1559,6 +1713,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     self.inspectionTruncated = truncated
                     self.rebuildHistory()
                     self.input.editor.string = script
+                    self.typography.apply(to: self.input.editor)
                     self.highlightScript(script)
                     self.setBusy(false)
                     self.input.editor.isEditable = false
@@ -1583,6 +1738,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         inspectionData = Data()
         inspectionTruncated = false
         input.editor.string = savedDraft ?? ""
+        typography.apply(to: input.editor)
         savedDraft = nil
         input.editor.isEditable = true
         completionFocus = currentRecord != nil
@@ -1622,6 +1778,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         self.clearResult()
                         self.captured = false
                         self.input.editor.string = ""
+                        self.typography.apply(to: self.input.editor)
                         self.chosen = nil
                         self.lastHeaders = nil
                         self.target = nil

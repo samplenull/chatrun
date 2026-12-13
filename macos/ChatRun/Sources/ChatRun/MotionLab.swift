@@ -56,7 +56,7 @@ final class MotionLab: NSObject {
     private let rail = CAGradientLayer()
     private let burst = CAGradientLayer()
     private let glyphs = CATextLayer()
-    private let pulse = CAGradientLayer()
+    private let pulse = CALayer()
     private let status: NSView
     private let defaults: UserDefaults
     private var active = false
@@ -95,10 +95,13 @@ final class MotionLab: NSObject {
         focus.endPoint = CGPoint(x: 1, y: 0.5)
         focus.autoresizingMask = [.layerWidthSizable, .layerMinYMargin]
         left.layer?.addSublayer(focus)
-        for layer in [rail, burst, pulse] {
+        for layer in [rail, burst, pulse] as [CALayer] {
             layer.opacity = 0
             right.layer?.addSublayer(layer)
         }
+        pulse.borderWidth = 2
+        pulse.cornerRadius = 9
+        pulse.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         glyphs.opacity = 0
         right.layer?.addSublayer(glyphs)
         rail.colors = [NSColor.clear.cgColor, NSColor.systemIndigo.cgColor,
@@ -302,9 +305,13 @@ final class MotionLab: NSObject {
         case .interrupted: color = .systemOrange
         default: color = .systemGray
         }
-        pulse.frame = CGRect(x: 0, y: right.bounds.height - 52, width: right.bounds.width, height: 52)
-        pulse.colors = [NSColor.clear.cgColor, color.cgColor]
-        fade(pulse, from: 0.27, duration: 0.35)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        pulse.frame = right.bounds.insetBy(dx: 1, dy: 1)
+        pulse.borderColor = color.cgColor
+        pulse.opacity = 0
+        fade(pulse, from: 0.72, duration: 0.7)
+        CATransaction.commit()
         let settle = CABasicAnimation(keyPath: "transform.scale")
         settle.fromValue = 0.95
         settle.toValue = 1
@@ -326,7 +333,11 @@ final class MotionLab: NSObject {
     func landed(delta: CGFloat) {
         guard active, animating, output.selectedRange().length == 0,
               let scroll = output.enclosingScrollView, let window = output.window else { return }
-        let height = output.font.map { ceil($0.pointSize * 1.3) } ?? 20
+        let height = output.font.map { font in
+            let natural = output.layoutManager?.defaultLineHeight(for: font) ?? ceil(font.pointSize * 1.3)
+            let multiplier = output.defaultParagraphStyle?.lineHeightMultiple ?? 1
+            return ceil(natural * max(1, multiplier))
+        } ?? 20
         if follows && delta > 0 && delta < height * 3 {
             // Model position commits synchronously. Only ease a few points of visual displacement.
             let ease = CABasicAnimation(keyPath: "transform.translation.y")
