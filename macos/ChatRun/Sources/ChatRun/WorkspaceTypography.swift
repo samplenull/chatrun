@@ -6,7 +6,7 @@ struct WorkspaceTypography {
     static let sizes = [12, 13, 14, 15, 16, 18, 20, 22, 24]
     static let spacings = [100, 105, 110, 115, 120, 125, 130, 140]
     static let trackingValues: [CGFloat] = [0, 0.25, 0.5, 0.75, 1]
-    var face = system
+    var face = ""
     var size = 15
     var spacing = 100
     var tracking: CGFloat = 0
@@ -75,19 +75,19 @@ struct WorkspaceTypography {
     var paragraph: NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         style.lineHeightMultiple = CGFloat(spacing) / 100
-        style.lineBreakMode = .byCharWrapping
         return style.copy() as! NSParagraphStyle
     }
 
     func attributes(bold: Bool = false) -> [NSAttributedString.Key: Any] {
         let regular = font
         let selected = bold ? NSFontManager.shared.convert(regular, toHaveTrait: .boldFontMask) : regular
-        return [
+        var result: [NSAttributedString.Key: Any] = [
             .font: selected,
             .paragraphStyle: paragraph,
-            .kern: tracking,
             .ligature: ligatures ? 1 : 0
         ]
+        if tracking != 0 { result[.kern] = tracking }
+        return result
     }
 
     func apply(to view: NSTextView) {
@@ -95,9 +95,14 @@ struct WorkspaceTypography {
         view.font = font
         view.defaultParagraphStyle = paragraph
         if let storage = view.textStorage, storage.length > 0 {
-            storage.addAttributes(attrs, range: NSRange(location: 0, length: storage.length))
+            let range = NSRange(location: 0, length: storage.length)
+            storage.beginEditing()
+            storage.removeAttribute(.kern, range: range)
+            storage.addAttributes(attrs, range: range)
+            storage.endEditing()
         }
         var typing = view.typingAttributes
+        typing.removeValue(forKey: .kern)
         typing.merge(attrs) { _, new in new }
         view.typingAttributes = typing
     }
