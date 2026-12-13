@@ -5,19 +5,58 @@ extension NSAttributedString.Key {
     static let outputDiagnostic = NSAttributedString.Key("ChatRun.outputDiagnostic")
 }
 
-/// Draw a small gutter accent without adding characters or changing layout.
-final class OutputLayoutManager: NSLayoutManager {
-    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
-        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
-        guard let storage = textStorage, glyphsToShow.length > 0 else { return }
-        let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+/// Paint only visible diagnostic rows in a separate, noninteractive view.
+/// TextKit's background drawing is clipped to text fragments on some macOS releases.
+final class DiagnosticGutter: NSView {
+    private weak var editor: NSTextView?
+
+    init(editor: NSTextView, scroll: NSScrollView) {
+        self.editor = editor
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        let clip = scroll.contentView
+        scroll.superview!.addSubview(self, positioned: .above, relativeTo: scroll)
+        NSLayoutConstraint.activate([
+            leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+            trailingAnchor.constraint(equalTo: clip.trailingAnchor),
+            topAnchor.constraint(equalTo: clip.topAnchor),
+            bottomAnchor.constraint(equalTo: clip.bottomAnchor)
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func isAccessibilityElement() -> Bool { false }
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsDisplay = true
+    }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let editor, let layout = editor.layoutManager, let container = editor.textContainer,
+              let storage = editor.textStorage, storage.length > 0 else { return }
+        let origin = editor.textContainerOrigin
+        let visible = editor.convert(bounds, from: self).offsetBy(dx: -origin.x, dy: -origin.y)
+        let glyphs = layout.glyphRange(forBoundingRect: visible, in: container)
+        guard glyphs.length > 0 else { return }
+        let chars = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         storage.enumerateAttribute(.outputDiagnostic, in: chars) { value, range, _ in
-            guard let color = value as? NSColor else { return }
-            let glyph = self.glyphIndexForCharacter(at: range.location)
-            let rect = self.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            guard let color = value as? NSColor, range.location < storage.length else { return }
+            let glyph = layout.glyphIndexForCharacter(at: range.location)
+            let row = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                .offsetBy(dx: origin.x, dy: origin.y)
+            let rect = self.convert(row, from: editor)
+            let marker = NSRect(x: 7, y: rect.minY + 3, width: 3, height: max(3, rect.height - 6))
+            guard marker.intersects(self.bounds) else { return }
             color.setFill()
-            NSBezierPath(roundedRect: NSRect(x: origin.x - 8, y: origin.y + rect.minY + 2,
-                width: 2, height: max(2, rect.height - 4)), xRadius: 1, yRadius: 1).fill()
+            NSBezierPath(roundedRect: marker, xRadius: 1.5, yRadius: 1.5).fill()
         }
     }
 }

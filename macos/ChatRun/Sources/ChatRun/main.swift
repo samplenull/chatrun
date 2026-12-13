@@ -69,6 +69,7 @@ private final class WorkspaceWindow: NSWindow {
 
 private final class Pane: NSViewController {
     private let scroll = NSTextView.scrollableTextView()
+    private var diagnosticGutter: DiagnosticGutter?
     #if !BASELINE_WORKSPACE
     weak var motion: MotionLab?
     var publishing = false
@@ -141,10 +142,8 @@ private final class Pane: NSViewController {
         editor.textContainer?.widthTracksTextView = true
         editor.textContainerInset = NSSize(width: 14, height: 14)
         if !editable {
-            // Accessing layoutManager explicitly opts into TextKit 1 on modern macOS.
-            if editor.layoutManager != nil, let container = editor.textContainer {
-                container.replaceLayoutManager(OutputLayoutManager())
-            }
+            // The visible-row diagnostic gutter uses TextKit 1 geometry.
+            _ = editor.layoutManager
         }
         editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         editor.textColor = .labelColor
@@ -205,6 +204,7 @@ private final class Pane: NSViewController {
         }
         view = root
         if !editable {
+            diagnosticGutter = DiagnosticGutter(editor: editor, scroll: scroll)
             let clip = scroll.contentView
             clip.postsBoundsChangedNotifications = true
             observedOriginY = clip.bounds.origin.y
@@ -216,6 +216,7 @@ private final class Pane: NSViewController {
     deinit { NotificationCenter.default.removeObserver(self) }
 
     @objc private func outputBoundsChanged(_ notification: Notification) {
+        diagnosticGutter?.needsDisplay = true
         let clip = scroll.contentView
         let y = clip.bounds.origin.y
         guard y != observedOriginY else { return }
@@ -244,6 +245,7 @@ private final class Pane: NSViewController {
         defer {
             observedOriginY = clip.bounds.origin.y
             updatingDisplay = false
+            diagnosticGutter?.needsDisplay = true
         }
         if oldLength <= value.length,
            storage.string == (value.string as NSString).substring(to: oldLength),
@@ -770,7 +772,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: max(window.frame.width, window.minSize.width), height: max(window.frame.height, window.minSize.height))), display: false)
         }
         #if !BASELINE_WORKSPACE
-        let lab = MotionLab(input: input.editor, output: output.editor, status: statusSurface)
+        let lab = MotionLab(input: input.editor, output: output.editor, status: statusSurface,
+                            outcomeSurface: output.view as! WorkspaceSurface)
         motion = lab
         output.motion = lab
         lab.observe(window)
@@ -1504,6 +1507,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                               range: NSRange(location: marker, length: 1))
         }
         output.display(text, duringRun: running || (inspection == nil && currentRecord != nil && !showingCompact))
+        syncOutcomeBorder()
     }
 
     private func resetOutputMode() {
@@ -1549,7 +1553,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
     }
 
+    private func syncOutcomeBorder() {
+        guard output.isViewLoaded, let surface = output.view as? WorkspaceSurface else { return }
+        surface.outcomeColor = running ? nil : displayedRecord.flatMap { WorkspaceAppearance.outcomeColor($0.status) }
+    }
+
     private func updateStatus() {
+        syncOutcomeBorder()
         let color: NSColor
         let symbol: String
         if running {

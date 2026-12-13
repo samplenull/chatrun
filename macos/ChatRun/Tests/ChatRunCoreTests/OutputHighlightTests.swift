@@ -46,6 +46,10 @@ final class OutputHighlightTests: XCTestCase {
         let failed = "Executed 4 tests, with 2 failures\n10 errors\nFAIL: example\nFAILURES!\n"
         XCTAssertEqual(OutputHighlight.classify(failed).diagnostics.map(\.role), [.error, .error, .error, .error])
     }
+    func testInstallerDiagnostic() {
+        let line = "Target app did not quit; installation refused."
+        XCTAssertEqual(OutputHighlight.classify(line).diagnostics.map(\.role), [.error])
+    }
     func testLongRowsAndUnicodeRanges() {
         let log = String(repeating: "x", count: 5000) + "\n🧪 error: bad\n"
         let result = OutputHighlight.classify(log)
