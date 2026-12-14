@@ -327,7 +327,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let branchLabel = NSTextField(labelWithString: "")
     private let historyButton = NSButton(title: "History", target: nil, action: nil)
     private let statusLabel = NSTextField(labelWithString: "Ready")
-    private let outputMode = OutputTabs()
+    private let outputMode = OutputTabs(frame: .zero)
     private var compactTask: Task<Void, Never>?
     private var compactOutput: CompactOutput?
     private var offersCompact = false

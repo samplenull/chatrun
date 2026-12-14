@@ -61,7 +61,7 @@ private final class OutputTabButton: NSButton {
 final class OutputTabs: NSStackView {
     private let output = OutputTabButton("Output", symbol: "text.alignleft", index: 0, width: 96)
     private let compact = OutputTabButton("Compact", symbol: "line.3.horizontal.decrease", index: 1, width: 108)
-    var selectedSegment = 0 { didSet { refreshSelection() } }
+    var selectedSegment = 0 { didSet { if oldValue != selectedSegment { refreshSelection() } } } }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -77,7 +77,6 @@ final class OutputTabs: NSStackView {
         output.toolTip = "Show the original preview and copy the standard report"
     }
 
-    convenience init() { self.init(frame: .zero) }
     required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func configure(target: AnyObject, action: Selector) {
@@ -95,6 +94,7 @@ final class OutputTabs: NSStackView {
     }
 
     func setAvailability(output: Bool, compact: Bool) {
+        guard self.output.isEnabled != output || self.compact.isEnabled != compact else { return }
         self.output.isEnabled = output
         self.compact.isEnabled = compact
         refreshSelection()
