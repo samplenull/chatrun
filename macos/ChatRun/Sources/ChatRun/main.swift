@@ -317,7 +317,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let copyButton = NSButton(title: "Copy & Close", target: nil, action: nil)
     private let stopButton = NSButton(title: "Stop", target: nil, action: nil)
     private let captureButton = NSButton(title: "", target: nil, action: nil)
-    private let moreButton = NSButton(title: "", target: nil, action: nil)
+    private let rawButton = NSButton(title: "Raw", target: nil, action: nil)
+    private let logButton = NSButton(title: "Log", target: nil, action: nil)
     private let statusSurface = WorkspaceSurface(role: .status)
     private let statusGlyph = NSImageView()
     private let lastRunLabel = NSTextField(labelWithString: "")
@@ -1258,12 +1259,23 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         captureButton.target = self
         captureButton.action = #selector(capture(_:))
 
-        WorkspaceAppearance.subtle(moreButton, symbol: "chevron.down", help: "More output actions")
-        moreButton.image = WorkspaceAppearance.symbol("chevron.down", size: 11)
-        WorkspaceAppearance.tint(moreButton, primary: true)
-        moreButton.target = self
-        moreButton.action = #selector(showWorkspaceActions(_:))
-        moreButton.isHidden = true
+        for (button, selector, symbol, help) in [
+            (rawButton, #selector(copyRawOutput(_:)), "doc.on.doc", "Copy Raw Output"),
+            (logButton, #selector(revealLog(_:)), "folder", "Reveal Full Log in Finder"),
+        ] {
+            WorkspaceAppearance.action(button)
+            button.image = WorkspaceAppearance.symbol(symbol, size: 12)
+            button.imagePosition = .imageLeading
+            button.controlSize = .regular
+            button.font = .systemFont(ofSize: 12, weight: .medium)
+            button.isBordered = false
+            button.contentTintColor = .secondaryLabelColor
+            button.toolTip = help
+            button.setAccessibilityLabel(help)
+            button.target = self
+            button.action = selector
+            button.isHidden = true
+        }
         outputMode.configure(target: self, action: #selector(changeOutputMode(_:)))
         outputMode.setAvailability(output: false, compact: false)
         outputMode.isHidden = true
@@ -1327,7 +1339,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         let space = NSView()
         space.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let actions = NSStackView(views: [captureButton, runButton, copyButton, moreButton, stopButton])
+        let actions = NSStackView(views: [
+            captureButton, runButton, rawButton, logButton, copyButton, stopButton,
+        ])
         #if !BASELINE_WORKSPACE
         let effects = NSButton(title: "", target: self, action: #selector(showMotion(_:)))
         WorkspaceAppearance.subtle(effects, symbol: "sparkles", help: "Effects")
@@ -1337,33 +1351,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         actions.orientation = .horizontal
         actions.alignment = .centerY
         actions.spacing = 10
-        actions.setCustomSpacing(3, after: copyButton)
+        actions.setCustomSpacing(6, after: rawButton)
         let header = NSStackView(views: [brand, space, actions])
         header.orientation = .horizontal
         header.alignment = .centerY
         header.spacing = 12
         return header
-    }
-
-    @objc private func showWorkspaceActions(_ sender: NSButton) {
-        completionFocus = false
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        func add(_ title: String, action: Selector, enabled: Bool) {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-            item.target = self
-            item.isEnabled = enabled
-            menu.addItem(item)
-        }
-        let canRead = displayedRecord.map { !$0.status.active } == true && runStore != nil &&
-            !running && !creating && !rawCopyInProgress
-        add("Copy Raw Output", action: #selector(copyRawOutput(_:)), enabled: canRead)
-        add("Reveal Full Log in Finder", action: #selector(revealLog(_:)), enabled: canRead)
-        // Menu tracking is synchronous. Prevent auto-hide while it is open.
-        modalDepth += 1
-        defer { modalDepth -= 1 }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY - 5), in: sender)
-        hideAfterFocusLoss()
     }
 
     private var displayedRecord: RunRecord? { inspection ?? currentRecord }
@@ -1395,8 +1388,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         stopButton.isEnabled = running && !stopRequested && activeRecord?.status != .cancelling
         captureButton.isHidden = running
         captureButton.isEnabled = !running && !creating && !rawCopyInProgress
-        moreButton.isHidden = !hasResult || running
-        moreButton.isEnabled = canCopy
+        rawButton.isHidden = !hasResult || running
+        logButton.isHidden = !hasResult || running
+        rawButton.isEnabled = canCopy
+        logButton.isEnabled = canCopy
         runButton.isHidden = running || inspection != nil
         copyButton.isHidden = !hasResult || running
         WorkspaceAppearance.tint(runButton, primary: !hasResult)
@@ -1880,7 +1875,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func copyRawOutput(_ sender: Any?) {
-        guard !running, !creating, !rawCopyInProgress, let record = displayedRecord, let store = runStore else { return }
+        guard !running, !creating, !rawCopyInProgress, let record = displayedRecord,
+            !record.status.active, let store = runStore
+        else { return }
+        completionFocus = false
         rawCopyInProgress = true
         updateActions()
         contextQueue.async {
@@ -1902,7 +1900,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func revealLog(_ sender: Any?) {
-        guard !running, !creating, let record = displayedRecord, let store = runStore else { return }
+        guard !running, !creating, !rawCopyInProgress, let record = displayedRecord,
+            !record.status.active, let store = runStore
+        else { return }
+        completionFocus = false
         NSWorkspace.shared.activateFileViewerSelecting([store.logURL(record.id)])
     }
 

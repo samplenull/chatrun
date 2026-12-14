@@ -70,7 +70,7 @@ including attempts by its own installer.
   decorative, respect Reduce Motion and stop when hidden. See the
   [motion study](WORKSPACE_MOTION.md) for experimental measurements and limitations. Run is emphasized for a fresh task; Stop replaces it while
   running; Copy & Close takes precedence after completion, alongside Run
-  Again. Copy Raw and Full Log are in the dropdown beside Copy & Close. History opens a native
+  Again. Raw and Log are secondary buttons beside Copy & Close. History opens a native
   menu without consuming editor width. Context and the last-run hint are
   separated in the footer. No continuous timer/spinner while hidden or idle.
 
@@ -88,7 +88,7 @@ Inspect the numbered evidence, then use **Copy Compact & Close** or
 Cmd+Shift+Return to copy that exact body with the saved script, working
 directory, Git branch, status, exit code and any runner error. Switching
 back to Output preserves the prepared compact report. Copy Raw Output and Reveal Full Log
-in Finder remain available in the dropdown beside Copy & Close.
+in Finder remain available as the Raw and Log buttons beside Copy & Close.
 
 Compact is deterministic and scans only completed logs. It replaces the experimental
 local model and requires no Apple Intelligence setup. Numbers refer to
