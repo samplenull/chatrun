@@ -76,17 +76,18 @@ including attempts by its own installer.
 
 ## Compact reports
 
-The output header has separate **Output / Compact** tabs. During a run,
-Output remains selected. Compact becomes available after completion with at
-least 4 KiB or 40 line breaks; new runs automatically select Compact at
-16 KiB, 120 line breaks or a truncated preview. Smaller runs and historical
-results open in Output. Copy & Close copies the usual report with its
-64 KiB preview. Compact reads the full saved file in the background and
-falls back to Output if automatic scanning fails.
+The output header shows Output until a compact report is ready. After
+completion, runs with at least 4 KiB or 40 line breaks are scanned in the
+background. The Output / Compact tabs appear only after a successful scan.
+New runs automatically select Compact at 16 KiB, 120 line breaks or a
+truncated preview; the main copy action waits for that automatic scan.
+Smaller runs and historical results open in Output. Copy & Close copies
+the usual report with its 64 KiB preview. A failed scan leaves Output
+available.
 Inspect the numbered evidence, then use **Copy Compact & Close** or
 Cmd+Shift+Return to copy that exact body with the saved script, working
 directory, Git branch, status, exit code and any runner error. Switching
-back to Output cancels a pending scan. Copy Raw Output and Reveal Full Log
+back to Output preserves the prepared compact report. Copy Raw Output and Reveal Full Log
 in Finder remain available in the dropdown beside Copy & Close.
 
 Compact is deterministic and scans only completed logs. It replaces the experimental

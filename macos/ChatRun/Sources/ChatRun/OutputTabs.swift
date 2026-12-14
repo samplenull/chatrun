@@ -1,25 +1,24 @@
 import AppKit
 
-/// Native buttons with a tab-specific appearance and generous click targets.
-/// Keep the selected tab distinct even while switching is temporarily disabled.
+/// Native buttons with a quiet selected background and a full-width hit target.
 private final class OutputTabButton: NSButton {
     private let tabTitle: String
-    init(_ title: String, symbol: String, index: Int, width: CGFloat) {
+
+    init(_ title: String, index: Int, width: CGFloat) {
         tabTitle = title
         super.init(frame: .zero)
         self.title = title
         tag = index
         setButtonType(.onOff)
         isBordered = false
-        controlSize = .large
-        image = WorkspaceAppearance.symbol(symbol, size: 13)
-        imagePosition = .imageLeading
-        font = .systemFont(ofSize: 13, weight: .semibold)
+        controlSize = .regular
+        alignment = .center
+        font = .systemFont(ofSize: 13, weight: .medium)
         setAccessibilityLabel(title)
         translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: width),
-            heightAnchor.constraint(equalToConstant: 34)
+            heightAnchor.constraint(equalToConstant: 32),
         ])
         refreshStyle()
     }
@@ -27,13 +26,14 @@ private final class OutputTabButton: NSButton {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func refreshStyle() {
-        let color: NSColor = state == .on ? .labelColor :
-            (isEnabled ? .secondaryLabelColor : .tertiaryLabelColor)
-        attributedTitle = NSAttributedString(string: tabTitle, attributes: [
-            .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-            .foregroundColor: color
-        ])
-        contentTintColor = color
+        let selected = state == .on
+        let color: NSColor = selected ? .labelColor : (isEnabled ? .secondaryLabelColor : .tertiaryLabelColor)
+        attributedTitle = NSAttributedString(
+            string: tabTitle,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: selected ? .semibold : .medium),
+                .foregroundColor: color,
+            ])
         needsDisplay = true
     }
 
@@ -43,14 +43,16 @@ private final class OutputTabButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if state == .on || isHighlighted {
-            let rect = bounds.insetBy(dx: 1, dy: 1)
-            NSColor.controlAccentColor.withAlphaComponent(state == .on ? 0.16 : 0.08).setFill()
-            NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7).fill()
-            if state == .on {
-                NSColor.controlAccentColor.setFill()
-                let indicator = NSRect(x: rect.minX + 10, y: isFlipped ? rect.maxY - 3 : rect.minY + 1,
-                                       width: rect.width - 20, height: 2)
+        let selected = state == .on
+        if selected || isHighlighted {
+            let rect = bounds.insetBy(dx: 2, dy: 2)
+            NSColor.labelColor.withAlphaComponent(selected ? 0.07 : 0.04).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
+            if selected {
+                NSColor.controlAccentColor.withAlphaComponent(0.85).setFill()
+                let indicator = NSRect(
+                    x: rect.minX + 12, y: isFlipped ? rect.maxY - 2 : rect.minY,
+                    width: rect.width - 24, height: 2)
                 NSBezierPath(roundedRect: indicator, xRadius: 1, yRadius: 1).fill()
             }
         }
@@ -59,8 +61,8 @@ private final class OutputTabButton: NSButton {
 }
 
 final class OutputTabs: NSStackView {
-    private let output = OutputTabButton("Output", symbol: "text.alignleft", index: 0, width: 96)
-    private let compact = OutputTabButton("Compact", symbol: "line.3.horizontal.decrease", index: 1, width: 108)
+    private let output = OutputTabButton("Output", index: 0, width: 92)
+    private let compact = OutputTabButton("Compact", index: 1, width: 104)
     var selectedSegment = 0 {
         didSet {
             if oldValue != selectedSegment { refreshSelection() }
@@ -77,8 +79,8 @@ final class OutputTabs: NSStackView {
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
         refreshSelection()
-        resetCompactHelp()
         output.toolTip = "Show the original preview and copy the standard report"
+        compact.toolTip = "Show numbered excerpts and copy the compact report"
     }
 
     required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -102,10 +104,5 @@ final class OutputTabs: NSStackView {
         self.output.isEnabled = output
         self.compact.isEnabled = compact
         refreshSelection()
-    }
-
-    func setCompactHelp(_ help: String) { compact.toolTip = help }
-    func resetCompactHelp() {
-        setCompactHelp("Read the completed saved log and copy numbered excerpts")
     }
 }

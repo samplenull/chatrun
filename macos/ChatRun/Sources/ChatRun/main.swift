@@ -330,7 +330,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let outputMode = OutputTabs(frame: .zero)
     private var compactTask: Task<Void, Never>?
     private var compactOutput: CompactOutput?
-    private var offersCompact = false
+    private var compactAutoPending = false
     private var showingCompact: Bool { outputMode.selectedSegment == 1 }
     private let spinner = NSProgressIndicator()
     private var runStore: RunStore?
@@ -1246,13 +1246,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             WorkspaceAppearance.action(button, destructive: button === stopButton)
         }
         WorkspaceAppearance.action(captureButton)
-        captureButton.title = "Capture Clipboard"
-        captureButton.image = WorkspaceAppearance.symbol("clipboard")
+        captureButton.title = "Paste"
+        captureButton.image = WorkspaceAppearance.symbol("clipboard", size: 12)
         captureButton.imagePosition = .imageLeading
-        captureButton.isBordered = true
+        captureButton.controlSize = .regular
+        captureButton.font = .systemFont(ofSize: 12, weight: .medium)
+        captureButton.isBordered = false
         captureButton.contentTintColor = .secondaryLabelColor
-        captureButton.toolTip = "Capture clipboard for review; Run executes the script"
-        captureButton.setAccessibilityLabel("Capture Clipboard")
+        captureButton.toolTip = "Paste clipboard content for review; Run executes the script"
+        captureButton.setAccessibilityLabel("Paste Clipboard")
         captureButton.target = self
         captureButton.action = #selector(capture(_:))
 
@@ -1264,7 +1266,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         moreButton.isHidden = true
         outputMode.configure(target: self, action: #selector(changeOutputMode(_:)))
         outputMode.setAvailability(output: false, compact: false)
-        output.headingGroup.isHidden = true
+        outputMode.isHidden = true
+        output.headingGroup.isHidden = false
         stopButton.isHidden = true
         copyButton.isHidden = true
         statusLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
@@ -1374,13 +1377,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         runButton.isEnabled = canRun
         let hasResult = displayedRecord.map { !$0.status.active } ?? false
         let canCopy = hasResult && runStore != nil && !running && !creating && !rawCopyInProgress
+        let compactReady = compactOutput != nil && compactOutput?.runID == displayedRecord?.id
         copyButton.title = showingCompact ? "Copy Compact & Close" : "Copy & Close"
-        copyButton.toolTip = showingCompact ? "Copy compact report and close (⌘⇧↩)" : "Copy report and close (⌘⇧↩)"
-        copyButton.isEnabled = canCopy && (!showingCompact || compactOutput?.runID == displayedRecord?.id)
+        copyButton.toolTip =
+            compactAutoPending
+            ? "Preparing compact report…"
+            : (showingCompact ? "Copy compact report and close (⌘⇧↩)" : "Copy report and close (⌘⇧↩)")
+        copyButton.isEnabled = canCopy && !compactAutoPending && (!showingCompact || compactReady)
         historyButton.isEnabled = !running && !creating && !rawCopyInProgress && !records.isEmpty
         chooseButton.isHidden = running || creating || inspection != nil || !chooseButton.isEnabled
         createButton.isHidden = running || creating || inspection != nil || !createButton.isEnabled
-        outputMode.setAvailability(output: canCopy, compact: canCopy && offersCompact)
+        let showTabs = hasResult && compactReady && !running
+        outputMode.isHidden = !showTabs
+        output.headingGroup.isHidden = showTabs
+        outputMode.setAvailability(output: canCopy, compact: canCopy && compactReady)
         stopButton.isHidden = !running
         stopButton.isEnabled = running && !stopRequested && activeRecord?.status != .cancelling
         captureButton.isHidden = running
@@ -1526,9 +1536,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func renderCurrentOutput() {
         let text: NSMutableAttributedString
-        if showingCompact {
-            let content = compactOutput?.text ?? "Reading saved output…"
-            text = OutputAppearance.compact(content, typography: typography)
+        if showingCompact, let compact = compactOutput {
+            text = OutputAppearance.compact(compact.text, typography: typography)
         } else {
             let data = inspection == nil ? currentData : inspectionData
             let truncated = inspection == nil ? currentTruncated : inspectionTruncated
@@ -1549,22 +1558,25 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private func resetOutputMode(preferCompact: Bool = false) {
         compactTask?.cancel()
         compactTask = nil
+        compactAutoPending = false
         compactOutput = nil
         outputMode.selectedSegment = 0
-        outputMode.resetCompactHelp()
+        output.headingGroup.toolTip = nil
         let data = inspection == nil ? currentData : inspectionData
         let truncated = inspection == nil ? currentTruncated : inspectionTruncated
         let policy = CompactOutput.availability(preview: data, truncated: truncated)
-        offersCompact = displayedRecord.map { !$0.status.active } == true && policy.offered
-        if preferCompact, offersCompact, policy.automatic,
-           let record = displayedRecord, let store = runStore {
-            outputMode.selectedSegment = 1
-            scanCompact(record: record, store: store, automatic: true)
-        }
+        guard policy.offered, let record = displayedRecord, !record.status.active,
+            let store = runStore
+        else { return }
+        let automatic = preferCompact && policy.automatic
+        compactAutoPending = automatic
+        scanCompact(record: record, store: store, automatic: automatic)
     }
 
     @objc private func changeOutputMode(_ sender: NSButton) {
-        guard !running, sender.isEnabled, let record = displayedRecord, let store = runStore else {
+        guard !running, sender.isEnabled, let record = displayedRecord,
+            compactOutput?.runID == record.id
+        else {
             outputMode.refreshSelection()
             return
         }
@@ -1574,17 +1586,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         outputMode.selectedSegment = sender.tag
         completionFocus = false
-        compactTask?.cancel()
-        compactTask = nil
         updateActions()
         renderCurrentOutput()
-        if !showingCompact {
+        if showingCompact {
+            output.editor.scrollToBeginningOfDocument(nil)
+        } else {
             output.editor.scrollToEndOfDocument(nil)
-            return
         }
-        output.editor.scrollToBeginningOfDocument(nil)
-        guard compactOutput == nil else { return }
-        scanCompact(record: record, store: store, automatic: false)
     }
 
     private func scanCompact(record: RunRecord, store: RunStore, automatic: Bool) {
@@ -1593,22 +1601,27 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             let result = Result { try CompactOutput(file: file, runID: record.id) }
             guard let self else { return }
             await MainActor.run {
-                guard !Task.isCancelled, self.showingCompact,
-                      self.displayedRecord?.id == record.id else { return }
+                guard !Task.isCancelled, self.displayedRecord?.id == record.id else { return }
                 self.compactTask = nil
+                self.compactAutoPending = false
                 switch result {
-                case .success(let compact): self.compactOutput = compact
+                case .success(let compact):
+                    self.compactOutput = compact
+                    if automatic && !self.rawCopyInProgress {
+                        self.outputMode.selectedSegment = 1
+                    }
                 case .failure(let error):
-                    self.outputMode.selectedSegment = 0
-                    self.outputMode.setCompactHelp("Compact unavailable: " + error.localizedDescription)
-                    if !automatic, self.workspace?.isVisible == true { self.presentError(error) }
+                    self.output.headingGroup.toolTip = "Compact unavailable: " + error.localizedDescription
+                    NSLog("Compact scan failed: %@", error.localizedDescription)
                 }
                 self.updateActions()
-                self.renderCurrentOutput()
-                if self.showingCompact { self.output.editor.scrollToBeginningOfDocument(nil) }
+                if self.showingCompact {
+                    self.renderCurrentOutput()
+                    self.output.editor.scrollToBeginningOfDocument(nil)
+                }
                 if automatic, self.completionFocus, let window = self.workspace, window.isVisible,
-                   self.copyButton.isEnabled, window.firstResponder !== self.input.editor,
-                   window.firstResponder !== self.output.editor {
+                    self.copyButton.isEnabled, window.firstResponder !== self.output.editor
+                {
                     self.focusCopyAction()
                 }
             }
