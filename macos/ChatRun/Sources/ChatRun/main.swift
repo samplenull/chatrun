@@ -433,11 +433,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 return nil
             }
             if event.keyCode == 36 || event.keyCode == 76 {
-                if mods == [.command, .shift] { self.copyAndClose(nil); return nil }
-                if mods == [.command] { self.runCommand(nil); return nil }
-                if mods.isEmpty, self.completionFocus, self.copyButton.isEnabled,
-                   window.firstResponder !== self.input.editor {
-                    self.copyAndClose(nil); return nil
+                if mods == [.command, .shift] {
+                    self.copyAndClose(nil)
+                    return nil
+                }
+                if mods == [.command] {
+                    self.runCommand(nil)
+                    return nil
+                }
+                if mods.isEmpty, self.copyButton.isEnabled,
+                    window.firstResponder === self.copyButton
+                        || (self.completionFocus && window.firstResponder !== self.input.editor)
+                {
+                    self.copyAndClose(nil)
+                    return nil
                 }
             }
             return event
@@ -1554,7 +1563,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func focusCopyAction() {
-        guard let window = workspace else { return }
+        guard let window = workspace, copyButton.isEnabled else { return }
         if !window.makeFirstResponder(copyButton) { window.makeFirstResponder(nil) }
     }
 
@@ -1615,19 +1624,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             outputMode.refreshSelection()
             return
         }
-        guard outputMode.selectedSegment != sender.tag else {
-            outputMode.refreshSelection()
-            return
-        }
-        outputMode.selectedSegment = sender.tag
-        completionFocus = false
-        updateActions()
-        renderCurrentOutput()
-        if showingCompact {
-            output.editor.scrollToBeginningOfDocument(nil)
+        completionFocus = true
+        if outputMode.selectedSegment != sender.tag {
+            outputMode.selectedSegment = sender.tag
+            updateActions()
+            renderCurrentOutput()
+            if showingCompact {
+                output.editor.scrollToBeginningOfDocument(nil)
+            } else {
+                output.editor.scrollToEndOfDocument(nil)
+            }
         } else {
-            output.editor.scrollToEndOfDocument(nil)
+            outputMode.refreshSelection()
         }
+        if copyButton.isEnabled { focusCopyAction() }
     }
 
     private func scanCompact(record: RunRecord, store: RunStore, automatic: Bool) {
