@@ -2,7 +2,7 @@
 
 A lightweight native macOS utility for running copied shell snippets and returning their output to AI conversations — without searching for a terminal tab.
 
-**Version 0.4.1 — Persistent outcome borders and visible diagnostic gutter.** No Alfred, Python runtime, model, API key or cloud service is required. The original Alfred v0.1.8 prototype remains available in this repository: [Alfred instructions](README.alfred.md).
+**Version 0.5.0 — Automatic worktree preparation, semantic output, and a keyboard-first review workflow.** No Alfred, Python runtime, model, API key or cloud service is required. The original Alfred v0.1.8 prototype remains available in this repository: [Alfred instructions](README.alfred.md).
 
 ## Install from source
 
@@ -24,7 +24,7 @@ Click the menu bar icon to open the workspace; right-click or Control-click for 
 1. Copy a complete shell snippet and press the capture shortcut (Stable default Option–Command–R; Dev default Control–Option–Command–R).
 2. Review the script and resolved project, worktree and branch. Register a project alias or explicitly choose a folder when needed.
 3. Press **Run** or Command–Return. Output streams into the floating workspace. Stop cancels the active process group; hiding the window does not cancel it.
-4. After completion, use **Copy & Close** (Command–Shift–Return) to copy the report. For long output, select **Compact** to inspect a deterministic excerpt of the full saved log, then **Copy Compact & Close**. Raw output and the full saved log remain available in the More menu.
+4. After completion, press Return or **Copy & Close** (Command–Shift–Return) to copy the selected report and close the workspace. Long output automatically opens in **Compact** once the excerpt is ready. Control–Tab switches between Output and Compact and returns focus to the copy action. **Raw** copies the full raw output; **Log** reveals the saved file in Finder. **Paste** in the Input header captures clipboard text for review.
 
 ### Project context
 
@@ -42,11 +42,11 @@ Output highlights Git references and changes, build progress, test results and d
 
 Right-click the menu bar icon and choose **Typography** to configure the shared Input and Output font family, style, size, line height, character spacing and ligatures. The optional Victor Mono preset uses an installed SemiBold face, 18 pt and 115% line height; system monospaced remains the default. Dev and Stable keep independent preferences.
 
-The worktree creation dialog groups local and fetched remote branches and prefers main for a new branch. Fetch first when the requested branch already exists on a remote.
+If the requested branch has no worktree, ChatRun previews a preparation plan and creates the worktree only on Run. It uses an existing local branch, an unambiguous cached tracking ref, or fetches the named branch from the sole configured remote. Configure Worktree allows an explicit path, remote or new branch base when needed. No branch is silently created from main. A failed preparation blocks the script; preparation messages are included in the run log.
 
 ### Compact reports
 
-Compact scans the saved log on demand, folds routine progress and repetition, preserves sampled diagnostics and outcomes, and marks omitted ranges. It requires no AI inference. It is an excerpt, not a guarantee that every relevant line survived; use the full saved log for dense or unfamiliar output.
+Compact scans eligible completed logs in the background, folds routine progress and repetition, and preserves sampled diagnostics and outcomes. Gaps in original line numbers identify omitted ranges. It requires no AI inference. It is an excerpt, not a guarantee that every relevant line survived; use the full saved log for dense or unfamiliar output.
 
 ### Execution and privacy
 

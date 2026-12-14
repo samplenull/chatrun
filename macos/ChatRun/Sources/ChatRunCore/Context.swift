@@ -43,11 +43,14 @@ public enum Context {
     // The caller must use a background queue. Read while the process runs.
     private static func command(_ executable: String, _ args: [String],
                                 cwd: String? = nil, timeout: Double = 3,
-                                input: FileHandle? = nil, captureError: Bool = false) throws -> (Int32, Data) {
+                                input: FileHandle? = nil, captureError: Bool = false,
+                                nonInteractiveGit: Bool = false) throws -> (Int32, Data) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = args
-        process.environment = cleanEnvironment
+        var environment = cleanEnvironment
+        if nonInteractiveGit { environment["GIT_TERMINAL_PROMPT"] = "0" }
+        process.environment = environment
         if let cwd { process.currentDirectoryURL = URL(fileURLWithPath: cwd) }
         process.standardInput = input ?? FileHandle.nullDevice
         let pipe = Pipe()
@@ -196,7 +199,152 @@ public enum Context {
     }
 
 
-    // This changes Git state only when the UI explicitly confirms the plan.
+    public struct WorktreePlan: Equatable {
+        public enum Source: Equatable {
+            case local, tracking(String), fetch(String), base(String)
+        }
+        public let target: Target
+        public let source: Source
+
+        public var summary: String {
+            switch source {
+            case .local: return "Create worktree from local branch"
+            case .tracking(let remote): return "Create worktree from \(remote)/\(target.branch ?? "")"
+            case .fetch(let remote): return "Fetch \(remote)/\(target.branch ?? "") and create worktree"
+            case .base(let ref): return "Create new branch from \(ref) and worktree"
+            }
+        }
+    }
+
+    public static func configuredRemotes(project: Project) throws -> [String] {
+        let (code, names) = try git(project.root, ["remote"])
+        guard code == 0 else { throw ContextError("Cannot list Git remotes.") }
+        return names.split(separator: "\n").map(String.init).sorted()
+    }
+
+    // Preview only: inspect refs and paths, never fetch, checkout, or create a directory.
+    public static func planWorktree(project: Project, headers: Headers,
+                                    destination: String? = nil,
+                                    source: WorktreePlan.Source? = nil) throws -> WorktreePlan {
+        guard let branch = headers.branch, let identity = project.common,
+              headers.project.map(alias) == alias(project.name),
+              try directory(project.root) == project.root, try common(project.root) == identity else {
+            throw ContextError("A registered Git project and explicit Branch are required.")
+        }
+        let options = try branchOptions(project: project, branch: branch)
+        let trees = try worktrees(project.root)
+        guard !trees.contains(where: { $0.branch == branch }) else {
+            throw ContextError("Branch already has a worktree. Resolve or edit the Worktree header.")
+        }
+        let root = URL(fileURLWithPath: project.root)
+        let requested: String
+        if let wanted = headers.worktree {
+            if wanted.hasPrefix("/") || wanted.hasPrefix("~/") {
+                requested = (wanted as NSString).expandingTildeInPath
+            } else {
+                guard !wanted.contains("/"), wanted != ".", wanted != ".." else {
+                    throw ContextError("Worktree must be a directory name or absolute path.")
+                }
+                guard !trees.contains(where: { URL(fileURLWithPath: $0.path).lastPathComponent == wanted }) else {
+                    throw ContextError("A worktree with this name exists on another branch.")
+                }
+                requested = root.deletingLastPathComponent().appendingPathComponent(wanted).path
+            }
+        } else {
+            requested = root.deletingLastPathComponent()
+                .appendingPathComponent(root.lastPathComponent + "-" + branch.replacingOccurrences(of: "/", with: "-")).path
+        }
+        let expanded = ((destination ?? requested) as NSString).expandingTildeInPath
+        guard expanded.hasPrefix("/") else { throw ContextError("Choose an absolute worktree path.") }
+        let url = URL(fileURLWithPath: expanded).standardizedFileURL
+        let parent = try directory(url.deletingLastPathComponent().path)
+        let path = URL(fileURLWithPath: parent).appendingPathComponent(url.lastPathComponent).path
+        guard !FileManager.default.fileExists(atPath: path),
+              (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) == nil else {
+            throw ContextError("Worktree destination already exists.")
+        }
+        if let wanted = headers.worktree {
+            if wanted.hasPrefix("/") || wanted.hasPrefix("~/") {
+                let wantedURL = URL(fileURLWithPath: requested).standardizedFileURL
+                let wantedParent = try directory(wantedURL.deletingLastPathComponent().path)
+                guard URL(fileURLWithPath: wantedParent).appendingPathComponent(wantedURL.lastPathComponent).path == path else {
+                    throw ContextError("Destination does not match the Worktree header.")
+                }
+            } else if url.lastPathComponent != wanted {
+                throw ContextError("Destination does not match the Worktree header.")
+            }
+        }
+
+        let remotes = try configuredRemotes(project: project)
+        let selected: WorktreePlan.Source
+        if let source { selected = source }
+        else if options.localExists { selected = .local }
+        else if options.remotes.count == 1 { selected = .tracking(options.remotes[0]) }
+        else if options.remotes.isEmpty, remotes.count == 1 { selected = .fetch(remotes[0]) }
+        else { throw ContextError("Choose a remote or an explicit base branch to prepare this worktree.") }
+        switch selected {
+        case .local:
+            guard options.localExists else { throw ContextError("Local branch is unavailable.") }
+        case .tracking(let remote):
+            guard !options.localExists, options.remotes.contains(remote) else { throw ContextError("Tracking branch plan changed.") }
+        case .fetch(let remote):
+            guard !options.localExists, remotes.contains(remote), !remote.hasPrefix("-"),
+                  options.remotes.isEmpty || options.remotes.contains(remote) else {
+                throw ContextError("Remote branch plan changed.")
+            }
+        case .base(let ref):
+            guard !options.localExists, options.remotes.isEmpty, options.bases.contains(ref) else {
+                throw ContextError("Base branch plan changed.")
+            }
+        }
+        return WorktreePlan(target: Target(path: path, common: identity, branch: branch), source: selected)
+    }
+
+    // Only after Run: recheck the exact approved plan, then perform bounded Git operations.
+    // Cancellation is checked between operations; never delete a partially prepared worktree.
+    public static func prepareWorktree(_ plan: WorktreePlan, project: Project, headers: Headers,
+                                       cancelled: () -> Bool = { false },
+                                       log: (String) throws -> Void = { _ in }) throws -> Target {
+        func checkCancellation() throws {
+            if cancelled() { throw ContextError("Run cancelled during workspace preparation.") }
+        }
+        try checkCancellation()
+        let current = try planWorktree(project: project, headers: headers,
+                                       destination: plan.target.path, source: plan.source)
+        guard current == plan, let branch = plan.target.branch else {
+            throw ContextError("Workspace preparation plan changed. Review the context again.")
+        }
+        try log("Preparing workspace: \(plan.target.path)")
+        var remote: String?
+        var base: String?
+        switch plan.source {
+        case .local: break
+        case .tracking(let name): remote = name
+        case .base(let ref): base = ref
+        case .fetch(let name):
+            try checkCancellation()
+            try log("Fetching branch: \(name)/\(branch)")
+            let refspec = "refs/heads/\(branch):refs/remotes/\(name)/\(branch)"
+            let (code, diagnostics) = try command("/usr/bin/git",
+                ["-C", project.root, "fetch", "--no-tags", "--no-recurse-submodules", "--", name, refspec],
+                timeout: 120, captureError: true, nonInteractiveGit: true)
+            guard code == 0 else {
+                let detail = String(decoding: diagnostics, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                throw ContextError("Git fetch failed. No new branch was guessed. " + String(detail.prefix(1000)))
+            }
+            remote = name
+        }
+        try checkCancellation()
+        try log("Creating worktree: \(branch)")
+        let target = try createWorktree(project: project, headers: headers, destination: plan.target.path,
+                                        remote: remote, baseRef: base)
+        guard target == plan.target else { throw ContextError("Prepared workspace does not match the approved plan.") }
+        try log("Workspace ready: \(target.path)")
+        try checkCancellation()
+        return target
+    }
+
+    // This changes Git state only after an explicit Run or direct core API call.
     public static func createWorktree(project: Project, headers: Headers, destination: String,
                                       remote: String? = nil, baseRef: String? = nil) throws -> Target {
         guard let branch = headers.branch, let identity = project.common,
@@ -248,8 +396,12 @@ public enum Context {
             guard local == 0 else { throw ContextError("Local branch does not exist. Choose a fetched remote or an explicit base branch.") }
             args += ["--", path, branch]
         }
-        let (code, _) = try command("/usr/bin/git", args, timeout: 120)
-        guard code == 0 else { throw ContextError("Git worktree add failed. Inspect Git state before retrying.") }
+        let (code, diagnostics) = try command("/usr/bin/git", args, timeout: 120,
+                                              captureError: true, nonInteractiveGit: true)
+        guard code == 0 else {
+            let detail = String(decoding: diagnostics, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw ContextError("Git worktree add failed. Inspect Git state before retrying. " + String(detail.prefix(1000)))
+        }
         let target = try resolve(headers, projects: [alias(project.name): project], chosen: path)
         guard target.path == path else { throw ContextError("Created worktree does not match requested context.") }
         return target
@@ -348,42 +500,6 @@ public struct ProjectStore {
     public func load() throws -> [String: Project] {
         guard FileManager.default.fileExists(atPath: file.path) else { return [:] }
         return try JSONDecoder().decode([String: Project].self, from: Data(contentsOf: file))
-    }
-
-    public struct ImportResult {
-        public let projects: [String: Project]
-        public let imported: [String]
-        public let skipped: Int
-    }
-
-    // Only the explicitly selected Alfred project's registry is read.
-    // No draft, history, active command or workflow setting is migrated.
-    public func previewAlfredImport(from source: URL, existing: [String: Project]) throws -> ImportResult {
-        let data = try Data(contentsOf: source)
-        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let aliases = object["projects"] as? [String: Any] else {
-            throw ContextError("The selected file has no Alfred project registry.")
-        }
-        var merged = existing
-        var imported: [String] = []
-        var skipped = 0
-        for key in aliases.keys.sorted() {
-            guard let entry = aliases[key] as? [String: Any],
-                  let name = entry["name"] as? String,
-                  !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  let path = entry["root"] as? String,
-                  let storedCommon = entry["common"] as? String,
-                  merged[Context.alias(name)] == nil,
-                  let registered = try? Context.register(name: name, selected: path),
-                  registered.root == (try? Context.directory(path)),
-                  registered.common == (storedCommon.isEmpty ? nil : storedCommon) else {
-                skipped += 1
-                continue
-            }
-            merged[Context.alias(name)] = registered
-            imported.append(name)
-        }
-        return ImportResult(projects: merged, imported: imported, skipped: skipped)
     }
 
     public func save(_ projects: [String: Project]) throws {

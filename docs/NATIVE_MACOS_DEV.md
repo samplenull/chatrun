@@ -2,7 +2,7 @@
 
 The Alfred v0.1.8 prototype remains unchanged. The native package is under
 `macos/ChatRun`; see [handoff](NATIVE_MACOS_HANDOFF.md) for the product contract.
-Native 0.3.0 supports separate Dev and Stable installations. The Stable build is intended for local use; complete the acceptance checks on the target Mac before relying on it for critical commands.
+Native 0.5.0 supports separate Dev and Stable installations. The Stable build is intended for local use; complete the acceptance checks on the target Mac before relying on it for critical commands.
 
 ## Build and install
 
@@ -33,7 +33,9 @@ including attempts by its own installer.
 - Dev capture shortcut: Control–Option–Command–R. Stable default:
   Option–Command–R. Three selectable shortcuts are available from the menu.
   Registration conflicts are reported. Capture reads the clipboard but never
-  executes it. Show Workspace resumes the current in-memory task. Click the
+  executes it. The Paste action beside History in the Input header replaces the draft with
+  clipboard text for review. The workspace does not inspect the clipboard
+  before an explicit capture; an empty Paste leaves the existing draft intact. Show Workspace resumes the current in-memory task. Click the
   menu bar icon to show the workspace; right-click or Control-click for its menu.
 - The floating workspace hides when it loses key focus, except during its own
   sheets/context mutation. Escape or closing the window hides it without
@@ -41,15 +43,9 @@ including attempts by its own installer.
 - Register a project alias once by choosing its checkout root. Git discovery
   selects worktrees by exact branch/path and common-directory identity.
   Headerless captures require an explicit folder every time.
-- Create Worktree supports an existing local branch, a fetched tracking branch
-  or a new branch from an explicitly selected local/remote ref. The destination
-  must match the header. No automatic fetch or clipboard execution occurs.
-  Git may invoke its normal repository hooks during worktree creation.
-- Import Alfred Projects explicitly reads a selected state.json and merges
-  only validated, previously unknown aliases. Existing aliases and the
-  source file remain unchanged. No drafts, active commands or run history
-  are migrated. Registered Projects allows explicitly forgetting an alias,
-  without changing Git or deleting files.
+- Missing worktrees are planned during preflight and created only on Run. Local branches and unambiguous remote branches are resolved automatically; Configure Worktree permits an explicit path, remote or base. No default base is guessed. Git may invoke normal repository hooks during creation. Preparation is logged, and a failed preparation blocks the shell. Stop cancels at the next safe Git operation boundary.
+- Registered Projects allows explicitly forgetting an alias without changing
+  Git or deleting files. Existing project registrations are preserved.
 - Review the actual resolved directory, branch and input. Cmd+Return or Run
   launches one finite script. Format warnings require explicit Run Anyway
   confirmation; syntax/context errors cannot be bypassed. Syntax is checked
@@ -76,27 +72,34 @@ including attempts by its own installer.
   decorative, respect Reduce Motion and stop when hidden. See the
   [motion study](WORKSPACE_MOTION.md) for experimental measurements and limitations. Run is emphasized for a fresh task; Stop replaces it while
   running; Copy & Close takes precedence after completion, alongside Run
-  Again. Copy Raw and Full Log are in the More menu. History opens a native
+  Again. Raw and Log are secondary buttons beside Copy & Close. History opens a native
   menu without consuming editor width. Context and the last-run hint are
   separated in the footer. No continuous timer/spinner while hidden or idle.
 
 ## Compact reports
 
-For completed runs with at least 4 KiB or 40 line breaks in the preview,
-the output header offers **Output / Compact**, including in History.
-Each run opens in Output. Copy & Close copies the usual report with its
-64 KiB preview. Select Compact to read the full saved file in the background.
+The output header shows Output until a compact report is ready. After
+completion, runs with at least 4 KiB or 40 line breaks are scanned in the
+background. The Output / Compact tabs appear only after a successful scan.
+Control+Tab switches between the two available tabs and returns focus to
+Copy & Close. Return copies the selected report and closes the workspace
+in completion review; Return in the Input editor continues editing.
+New runs automatically select Compact at 16 KiB, 120 line breaks or a
+truncated preview; the main copy action waits for that automatic scan.
+Smaller runs and historical results open in Output. Copy & Close copies
+the usual report with its 64 KiB preview. A failed scan leaves Output
+available.
 Inspect the numbered evidence, then use **Copy Compact & Close** or
 Cmd+Shift+Return to copy that exact body with the saved script, working
 directory, Git branch, status, exit code and any runner error. Switching
-back to Output cancels a pending scan. Copy Raw Output and Reveal Full Log
-in Finder remain available in More.
+back to Output preserves the prepared compact report. Copy Raw Output and Reveal Full Log
+in Finder remain available as the Raw and Log buttons beside Copy & Close.
 
-Compact is deterministic and runs on demand. It replaces the experimental
+Compact is deterministic and scans only completed logs. It replaces the experimental
 local model and requires no Apple Intelligence setup. Numbers refer to
 sanitized lines. Consecutive identical lines use a range and repetition
 count. Routine build/test progress and runs of ten or more rows differing
-only by a single incrementing number keep the endpoints. Gaps show the
+only by a single incrementing number keep the endpoints. Gaps in original line numbers identify
 omitted ranges. Treat the result as an excerpt, especially for tabular data,
 parallel tasks or unfamiliar tools.
 

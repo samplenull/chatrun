@@ -50,7 +50,8 @@ public final class ShellRunner {
 
     // Resolve using the same registry snapshot and compare to the UI's exact target.
     // The caller must already have explicitly confirmed any advisory format warning.
-    public func start(script: String, expected: Target, projects: [String: Project], chosen: String?) {
+    public func start(script: String, expected: Target, projects: [String: Project], chosen: String?,
+                      preparation: Context.WorktreePlan? = nil) {
         let request = Request()
         requestLock.lock()
         guard self.request == nil else {
@@ -64,8 +65,19 @@ public final class ShellRunner {
             do {
                 guard !request.isCancelled else { throw ContextError("Run cancelled before launch.") }
                 let headers = try Headers.parse(script)
-                let resolved = try Context.resolve(headers, projects: projects, chosen: chosen)
-                guard resolved == expected else { throw ContextError("Execution context changed. Review the resolved directory again.") }
+                let project = headers.project.flatMap { projects[Context.alias($0)] }
+                let resolved: Target
+                if let preparation {
+                    guard let project, preparation.target == expected,
+                          try Context.planWorktree(project: project, headers: headers,
+                                                   destination: expected.path, source: preparation.source) == preparation else {
+                        throw ContextError("Workspace preparation plan changed. Review the context again.")
+                    }
+                    resolved = expected
+                } else {
+                    resolved = try Context.resolve(headers, projects: projects, chosen: chosen)
+                    guard resolved == expected else { throw ContextError("Execution context changed. Review the resolved directory again.") }
+                }
                 try Context.validateScript(script)
                 guard !request.isCancelled else { throw ContextError("Run cancelled before launch.") }
                 let record = try self.store.create(script: script, target: resolved, project: headers.project)
@@ -74,6 +86,18 @@ public final class ShellRunner {
                 self.publish(run)
                 do {
                     run.log = try FileHandle(forWritingTo: self.store.logURL(record.id))
+                    if let preparation, let project {
+                        _ = try Context.prepareWorktree(preparation, project: project, headers: headers,
+                            cancelled: { request.isCancelled },
+                            log: { message in
+                                let data = Data((message + "\n").utf8)
+                                try run.log?.write(contentsOf: data)
+                                run.preview.append(data)
+                                self.publish(run)
+                            })
+                        let actual = try Context.resolve(headers, projects: projects, chosen: resolved.path)
+                        guard actual == resolved else { throw ContextError("Prepared execution context changed.") }
+                    }
                     // Last check immediately before the atomic child cwd setup.
                     try Context.revalidate(resolved)
                     guard !request.isCancelled else { self.finish(run, code: nil, status: .cancelled); return }
@@ -122,7 +146,7 @@ public final class ShellRunner {
                     if request.isCancelled { self.cancel(run) }
                 } catch {
                     run.issue = error.localizedDescription
-                    self.finish(run, code: nil, status: .failed)
+                    self.finish(run, code: nil, status: request.isCancelled ? .cancelled : .failed)
                 }
             } catch {
                 self.release(request)

@@ -3,7 +3,7 @@ import Foundation
 /// Presentation-only UTF-16 ranges over the sanitized log. Never changes run status.
 public enum OutputHighlight {
     public enum Role: Hashable {
-        case error, warning, success, progress, detail, reference, addition, deletion, modified
+        case error, errorMessage, warning, success, progress, detail, reference, addition, deletion, modified
     }
     public struct Span: Equatable {
         public let range: NSRange
@@ -27,16 +27,45 @@ public enum OutputHighlight {
 
     // Match specific tool output, not every occurrence of words like "error".
     private static let diagnostics = [
-        Rule(#"(?i)(?:^|\s)(fatal error:|fatal:|error(?:\[[^\]\r\n]+\])?:|panic:|Traceback \(most recent call last\):|[\w.]+(?:Error|Exception):|\[runner error\]|CONFLICT \([^)]+\):|npm ERR!|Target app did not quit; installation refused\.|(?-i:FAIL(?:URES)?)(?=[:!\s]|$)|\b(?:build|test (?:case|suite|run))\b.{0,160}?\bfailed\b|\b[1-9]\d* (?:failures?|errors?)\b)"#, .error, 1),
+        Rule(#"(?i)(?:^|\s)(fatal error:|fatal:|error(?:\[[^\]\r\n]+\])?:|panic:|Traceback \(most recent call last\):|[\w.]+(?:Error|Exception):|\[runner error\]|CONFLICT \([^)]+\):|npm ERR!|Target app did not quit; installation refused\.|(?-i:FAIL(?:URES)?)(?=[:!\s]|$)|\b(?:build|test (?:case|suite|run))\b.{0,160}?\bfailed\b|\b[1-9]\d* (?:failures?|errors?)\b|(?:✘|✗) Test\b.*(?:failed|recorded an issue)|(?:iOS )?deployment stopped \(exit [1-9]\d*\)|\*\* [A-Z ]+FAILED \*\*)"#, .error, 1),
         Rule(#"(?i)(?:^|\s)(warning:|warn:|npm WARN|\b[1-9]\d* warnings?\b)"#, .warning, 1)
     ]
+    // Shared semantic anchors: Compact retains evidence, while the editor colors it.
+    private static let milestones = [
+        Rule(#"(?i)^\s*(\*\* [A-Z ]+SUCCEEDED \*\*|App installed:|Workspace ready:|[✔✓] Test run\b.*\bpassed\b|All (?:checks|tests) (?:complete|passed)\b|Executed \d+ tests?, with 0 failures\b|(?:Tests?:\s*)?\d+ passed\b|OK$)"#, .success, 1),
+        Rule(#"(?i)^\s*((?:Application|Widget): expires\b|Ran \d+ tests?\b|(?:Version|Signing|Git):|Test session results\b|Tests?:)"#, .detail, 1),
+        Rule(#"(?i)^\s*((?:Installing|Launching|Downloading|Uploading)\b.*|(?:Preparing workspace|Fetching branch|Creating worktree):)"#, .progress, 1)
+    ]
+
+    // Extra diagnostic anchors used by both views; avoid bare words in filenames.
+    private static let additionalDiagnostics = [
+        Rule(#"(?i)^\s*(Undefined symbols\b|ld:|Problem \d+|Dependencies could not be resolved|Your requirements could not be resolved|Process terminated|The following build commands|There (?:was|were) [1-9]\d* failures?|SQLSTATE\b)"#, .error, 1),
+        Rule(#"(?i)(?:^|\s)((?:fatal|panic|exception|timeout|aborted|denied|failed|crashed)(?:[.!:]|$))"#, .error, 1)
+    ]
+
+    private static let diagnosticRules = diagnostics + additionalDiagnostics
+    private static let presentationRules = milestones + rules
+
+    static func diagnosticRole(_ text: String) -> Role? {
+        let range = NSRange(location: 0, length: text.utf16.count)
+        return diagnosticRules.first {
+            $0.regex.firstMatch(in: text, range: range) != nil
+        }?.role
+    }
+
+    static func milestoneRole(_ text: String) -> Role? {
+        let range = NSRange(location: 0, length: text.utf16.count)
+        return milestones.first { $0.regex.firstMatch(in: text, range: range) != nil }?.role
+    }
+
     private static let rules = [
         Rule(#"(?i)^\s*(Build (?:complete!|succeeded)|Installed:|Built:|Fast-forward\b|Already up[ -]to[ -]date\b|Everything up-to-date\b|Test (?:Case|Suite|run)\b.{0,160}?\bpassed\b|All (?:checks|tests) (?:complete|passed)\b)"#, .success, 1),
         Rule(#"(?i)\b(?:\d+ (?:tests? passed|passed|insertions?\(\+\))|0 (?:failures|errors))\b|\bOK$"#, .success),
         Rule(#"(?i)^\s*(?:Building for .+|Compiling .+|Linking .+|\[(?:Constructing description|Planning deferred tasks)\])$"#, .progress),
         Rule(#"^\s*(\[\s*\d+\s*/\s*\d+\s*\])"#, .progress, 1),
         Rule(#"(?i)^\s*(?:Using configured .+|Replacing existing signature|Launch it with:.*|From\s+\S+|To\s+\S+|(?:remote: )?(?:Enumerating|Counting|Compressing|Receiving|Resolving|Writing) objects:.*)$"#, .detail),
-        Rule(#"^\s*(?:/|~/)[^\r\n]+$"#, .detail),
+        Rule(#"^\s*((?:SwiftCompile|SwiftEmitModule|SwiftDriver(?:JobDiscovery)?|SwiftMergeGeneratedHeaders|SwiftExplicitDependencyGeneratePcm|CompileC|CompileSwift|Ld|CodeSign|Copy(?:SwiftLibs)?|ProcessInfoPlistFile|ExtractAppIntentsMetadata|AppIntentsSSUTraining|Validate(?:EmbeddedBinary)?|Touch|PruneExplicitPrecompiledModules|RegisterExecutionPolicyException|ConstructStubExecutorLinkFileList)\b)"#, .progress, 1),
+        Rule(#"(?:^|\s)((?:/|~/|file:///)[^\s]+)"#, .detail, 1),
         Rule(#"^\s*(?:[<>]\s+|commit\s+)?([0-9a-f]{7,40})(?=\s|$|\.\.)"#, .detail, 1),
         Rule(#"^\s*([<>])\s+[0-9a-f]{7,40}\b"#, .reference, 1),
         Rule(#"^\s*(?:\*?\s*[<>]?\s*[0-9a-f]{7,40}\s+)(\((?:HEAD|origin/|tag:|refs/)[^)]*\))"#, .reference, 1),
@@ -49,7 +78,8 @@ public enum OutputHighlight {
         Rule(#"\b\d+ insertions?\(\+\)"#, .addition),
         Rule(#"\b\d+ deletions?\(-\)"#, .deletion),
         Rule(#"^\s*[^|\r\n]+\|\s+\d+\s+(\++)"#, .addition, 1),
-        Rule(#"^\s*[^|\r\n]+\|\s+\d+\s+\+*(-+)"#, .deletion, 1)
+        Rule(#"^\s*[^|\r\n]+\|\s+\d+\s+\+*(-+)"#, .deletion, 1),
+        Rule(#"^\s*(?:•\s+)?([A-Za-z][A-Za-z0-9_ ]{0,48})(?=\s*[:=]\s)"#, .reference, 1)
     ]
     private static let compactLabel = try! NSRegularExpression(pattern: #"^\d+(?:–\d+ ×\d+)?: "#)
     private static let status = try! NSRegularExpression(pattern: #"^([ MADRCU?!]{2}) (.+)$"#)
@@ -107,9 +137,13 @@ public enum OutputHighlight {
                 inDiff = false
             }
 
-            for rule in diagnostics {
+            for rule in diagnosticRules {
                 if let match = rule.regex.firstMatch(in: content, range: full) {
-                    add(match.range(at: rule.group), rule.role)
+                    let marker = match.range(at: rule.group)
+                    add(marker, rule.role)
+                    if rule.role == .error, NSMaxRange(marker) < length {
+                        add(NSRange(location: NSMaxRange(marker), length: length - NSMaxRange(marker)), .errorMessage)
+                    }
                     let first = (content as NSString).rangeOfComposedCharacterSequence(at: 0)
                     result.diagnostics.append(Span(range: NSRange(location: start, length: first.length), role: rule.role))
                     break
@@ -132,7 +166,7 @@ public enum OutputHighlight {
                 }
                 for rule in longStatus { apply(rule) }
             }
-            for rule in rules { apply(rule) }
+            for rule in presentationRules { apply(rule) }
         }
         return result
     }

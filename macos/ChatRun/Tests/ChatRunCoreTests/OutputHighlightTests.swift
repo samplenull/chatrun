@@ -50,6 +50,31 @@ final class OutputHighlightTests: XCTestCase {
         let line = "Target app did not quit; installation refused."
         XCTAssertEqual(OutputHighlight.classify(line).diagnostics.map(\.role), [.error])
     }
+    func testXcodeMilestonesAndDiagnosticMessage() {
+        let log = """
+        SwiftCompile normal arm64 Compiling error.swift /tmp/SRP/error.swift
+        ** BUILD SUCCEEDED **
+        App installed:
+        Application: expires 2026-12-21
+        Installing on iPhone...
+        • bundleID: com.example.dev
+        ERROR: The application failed to launch.
+        iOS deployment stopped (exit 1).
+        """
+        let values = matches(log)
+        for value in ["** BUILD SUCCEEDED **", "App installed:"] {
+            XCTAssertTrue(values.contains { $0.0 == value && $0.1 == .success }, value)
+        }
+        XCTAssertTrue(values.contains { $0.0 == "SwiftCompile" && $0.1 == .progress })
+        XCTAssertTrue(values.contains { $0.0 == "bundleID" && $0.1 == .reference })
+        XCTAssertTrue(values.contains { $0.0 == " The application failed to launch." && $0.1 == .errorMessage })
+        XCTAssertEqual(OutputHighlight.classify(log).diagnostics.map(\.role), [.error, .error])
+        XCTAssertNil(OutputHighlight.diagnosticRole("SwiftCompile normal arm64 Compiling error.swift"))
+        XCTAssertNil(OutputHighlight.diagnosticRole("Migrating: create_accounts"))
+        XCTAssertEqual(OutputHighlight.milestoneRole("Application: expires 2026-12-21"), .detail)
+        XCTAssertEqual(OutputHighlight.milestoneRole("Ran 8 tests"), .detail)
+    }
+
     func testLongRowsAndUnicodeRanges() {
         let log = String(repeating: "x", count: 5000) + "\n🧪 error: bad\n"
         let result = OutputHighlight.classify(log)
