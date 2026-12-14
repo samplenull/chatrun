@@ -79,8 +79,8 @@ final class OutputTabs: NSStackView {
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
         refreshSelection()
-        output.toolTip = "Show the original preview and copy the standard report"
-        compact.toolTip = "Show numbered excerpts and copy the compact report"
+        output.toolTip = "Show the original preview and copy the standard report (⌃Tab)"
+        compact.toolTip = "Show numbered excerpts and copy the compact report (⌃Tab)"
     }
 
     required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -90,6 +90,14 @@ final class OutputTabs: NSStackView {
             button.target = target
             button.action = action
         }
+    }
+
+    /// Route keyboard switching through the same action as a tab click.
+    func switchToOtherTab() -> Bool {
+        guard !isHidden, output.isEnabled, compact.isEnabled else { return false }
+        let next = selectedSegment == 0 ? compact : output
+        next.performClick(nil)
+        return true
     }
 
     func refreshSelection() {

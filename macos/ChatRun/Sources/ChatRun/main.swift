@@ -428,6 +428,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             if event.keyCode == 53 { self.dismiss(); return nil }
             let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
                 .intersection([.command, .shift, .control, .option])
+            if event.keyCode == UInt16(kVK_Tab), mods == [.control],
+               self.outputMode.switchToOtherTab() {
+                return nil
+            }
             if event.keyCode == 36 || event.keyCode == 76 {
                 if mods == [.command, .shift] { self.copyAndClose(nil); return nil }
                 if mods == [.command] { self.runCommand(nil); return nil }

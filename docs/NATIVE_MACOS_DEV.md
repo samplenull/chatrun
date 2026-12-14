@@ -81,6 +81,7 @@ including attempts by its own installer.
 The output header shows Output until a compact report is ready. After
 completion, runs with at least 4 KiB or 40 line breaks are scanned in the
 background. The Output / Compact tabs appear only after a successful scan.
+Control+Tab switches between the two available tabs.
 New runs automatically select Compact at 16 KiB, 120 line breaks or a
 truncated preview; the main copy action waits for that automatic scan.
 Smaller runs and historical results open in Output. Copy & Close copies
