@@ -98,7 +98,7 @@ final class CompactOutputTests: XCTestCase {
         XCTAssertEqual(report.components(separatedBy: "[output]\n").first, standard.components(separatedBy: "[output]\n").first)
         XCTAssertTrue(report.contains("[status] failed\n[exit code] 65\n[runner error] runner detail"))
         XCTAssertTrue(report.contains("[script]\necho example"))
-        XCTAssertTrue(report.contains("omitted]"))
+        XCTAssertFalse(report.contains("[lines "))
         XCTAssertTrue(report.contains("5001: Undefined symbols"))
         XCTAssertTrue(report.contains("** BUILD FAILED **"))
         for line in diagnostic.components(separatedBy: "\n") { XCTAssertTrue(report.contains(line), line) }
@@ -140,9 +140,10 @@ final class CompactOutputTests: XCTestCase {
         let sequence = (93...105).map { "archiving artifact \(String(format: "%02d", $0))" }
         let progress = (1...10).map { "[\($0)/10] Compiling File\($0).swift" }
         let result = try compact((sequence + ["notice", "interlude", "notice"] + progress).joined(separator: "\r"))
-        XCTAssertTrue(result.contains("1: archiving artifact 93\n[lines 2–12 omitted]\n13: archiving artifact 105"))
+        XCTAssertTrue(result.contains("1: archiving artifact 93\n13: archiving artifact 105"))
         XCTAssertTrue(result.contains("14: notice\n15: interlude\n16: notice"))
-        XCTAssertTrue(result.contains("[lines 18–25 omitted]"))
+        XCTAssertTrue(result.contains("17: [1/10] Compiling File1.swift\n26: [10/10] Compiling File10.swift"))
+        XCTAssertFalse(result.contains("[lines "))
     }
 
     func testControlAndUTF8BoundariesAndLongLine() throws {
@@ -156,6 +157,40 @@ final class CompactOutputTests: XCTestCase {
         XCTAssertTrue(result.contains("TAIL\n2: error: café 🥑\n3: next"))
         let split = String(repeating: "\u{0}", count: chunk - 1) + "🥑\r\nend"
         XCTAssertTrue(try compact(split).contains("1: 🥑\n2: end"))
+    }
+
+    func testXcodeDeploymentKeepsEvidenceWithoutFilenameFalsePositive() throws {
+        let compiler = """
+        SwiftCompile normal arm64 Compiling error.swift /tmp/SRP/error.swift
+            cd /tmp/project
+            builtin-SwiftPerFileCompile error.swift
+        SwiftDriverJobDiscovery normal arm64 Compiling error.swift
+        """
+        let deployment = """
+        ** BUILD SUCCEEDED **
+        Application: expires 2026-12-21 08:00 EET (6d 23h remaining)
+        Widget: expires 2026-12-21 08:00 EET (6d 23h remaining)
+        Installing on iPhone...
+        App installed:
+        • bundleID: com.example.dev
+        • installationURL: file:///tmp/example.app
+        • launchServicesIdentifier: unknown
+        • databaseUUID: example
+        • databaseSequenceNumber: 5160
+        • options:
+        Launching ExampleDev...
+        ERROR: The application failed to launch.
+            NSLocalizedFailureReason = Locked
+        iOS deployment stopped (exit 1). Unlock the iPhone.
+        """
+        let result = try compact(noisyBuild + compiler + "\n" + noisyBuild +
+            "Executed 8 tests, with 0 failures\n" + noisyBuild + deployment)
+        XCTAssertFalse(result.contains("error.swift"))
+        XCTAssertFalse(result.contains("[lines "))
+        for line in deployment.components(separatedBy: "\n") {
+            XCTAssertTrue(result.contains(line), line)
+        }
+        XCTAssertTrue(result.contains("Executed 8 tests, with 0 failures"))
     }
 
     func testCancellationAndMissingFile() async throws {

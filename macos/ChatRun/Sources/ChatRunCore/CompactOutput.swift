@@ -41,9 +41,6 @@ private enum Kind {
 
     // Diagnose before suppressing progress. A build phase and the enclosing
     // script can have different outcomes, so these matches never set run status.
-    private static let problemPattern = try! NSRegularExpression(pattern:
-        #"(?i)\b(?:error|fatal|panic|exception|traceback|conflict|failed|crash|timeout|aborted|denied|SQLSTATE)\b|^\s*(?:✘|FAIL(?:URES)?\b|There (?:was|were) \d+ failures?|Undefined symbols|ld:|Problem \d+|Dependencies could not be resolved|Your requirements could not be resolved|Migrating:|Dockerfile:|Process terminated|The following build commands)|\b\w+(?:Error|Exception):"#)
-    private static let warningPattern = try! NSRegularExpression(pattern: #"(?i)\bwarning\b"#)
     private static let outcomePattern = try! NSRegularExpression(pattern:
         #"(?i)^\s*(?:\*\* |[✔✘] Test run |Executed \d+ tests?|Tests?:|Test session results|Build (?:complete|succeeded)|(?:Installed|Built|Signing|Version|Git):|Fast-forward|Already up to date|HEAD is now at|Preparing worktree|\[[^]]+ [0-9a-f]{7,64}\]|[0-9a-f]{7,64}\.\.[0-9a-f]{7,64}\s+.* -> |Transaction rolled back|Recovered after )|\b\d+ (?:tests? passed|passed|warnings?|errors?)\b"#)
     private static let progressPattern = try! NSRegularExpression(pattern:
@@ -51,10 +48,10 @@ private enum Kind {
 
     init(_ text: String) {
         let range = NSRange(location: 0, length: text.utf16.count)
-        if Self.problemPattern.firstMatch(in: text, range: range) != nil { self = .problem }
-        else if Self.warningPattern.firstMatch(in: text, range: range) != nil { self = .warning }
-        else if Self.outcomePattern.firstMatch(in: text, range: range) != nil { self = .outcome }
+        if OutputHighlight.diagnosticRole(text) == .error { self = .problem }
+        else if OutputHighlight.diagnosticRole(text) == .warning { self = .warning }
         else if Self.progressPattern.firstMatch(in: text, range: range) != nil { self = .progress }
+        else if OutputHighlight.milestoneRole(text) != nil || Self.outcomePattern.firstMatch(in: text, range: range) != nil { self = .outcome }
         else { self = .other }
     }
 }
@@ -211,7 +208,16 @@ private struct Excerpt {
     private var outcomes = Sample()
     private var following = 0
     private var warningContext = 0
+    private var outcomeContext = 0
     private var isExcerpt: Bool { bytes > 16 * 1024 }
+
+    private static let contextNoise = try! NSRegularExpression(pattern:
+        #"^\s*(?:$|cd\s+|builtin-(?!.*(?:error:|warning:))|/Applications/Xcode\.app/.*(?:/usr/bin/|/Developer/usr/bin/)|Swift(?:Compile|DriverJobDiscovery|ExplicitDependencyGeneratePcm|EmitModule)\b|PruneExplicitPrecompiledModules\b)"#)
+
+    private func usefulContext(_ row: Row) -> Bool {
+        if row.kind == .problem || row.kind == .warning || row.kind == .outcome { return true }
+        return Self.contextNoise.firstMatch(in: row.text, range: NSRange(location: 0, length: row.text.utf16.count)) == nil
+    }
 
     mutating func add(_ row: Row) {
         if !isExcerpt {
@@ -221,22 +227,30 @@ private struct Excerpt {
         }
         if head.count < 3 { head.append(row) }
         if row.kind == .problem {
-            for previous in tail.suffix(5) { diagnostics.add(previous) }
+            for previous in tail.suffix(5) where usefulContext(previous) { diagnostics.add(previous) }
             following = 10
         }
         if following > 0 {
-            diagnostics.add(row)
+            if usefulContext(row) { diagnostics.add(row) }
             following -= 1
         }
         if row.kind == .warning {
-            for previous in tail.suffix(2) { warnings.add(previous) }
+            for previous in tail.suffix(2) where usefulContext(previous) { warnings.add(previous) }
             warningContext = 16
         }
         if warningContext > 0 {
-            warnings.add(row)
+            if usefulContext(row) { warnings.add(row) }
             warningContext -= 1
         }
-        if row.kind == .outcome { outcomes.add(row) }
+        if row.kind == .outcome {
+            outcomes.add(row)
+            let trimmed = row.text.trimmingCharacters(in: .whitespaces)
+            if trimmed == "App installed:" { outcomeContext = 7 }
+            else if trimmed.hasPrefix("Test session results") { outcomeContext = 2 }
+        } else if outcomeContext > 0 {
+            outcomes.add(row)
+            outcomeContext -= 1
+        }
         tail.append(row)
         if tail.count > 12 { tail.removeFirst() }
     }
@@ -246,15 +260,12 @@ private struct Excerpt {
         if isExcerpt {
             var selected = [Int: Row]()
             for row in head + diagnostics.rows + warnings.rows + outcomes.rows + tail { selected[row.id] = row }
-            rows = selected.values.sorted { $0.id < $1.id }
+            rows = selected.values.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.sorted { $0.id < $1.id }
         }
         var body = [String]()
-        var previous = 0
         for row in rows {
-            if row.id > previous + 1 { body.append("[lines \(previous + 1)–\(row.id - 1) omitted]") }
             let label = row.id == row.end ? "\(row.id)" : "\(row.id)–\(row.end) ×\(row.end - row.id + 1)"
             body.append("\(label): \(row.text)")
-            previous = row.end
         }
         let mode = isExcerpt ? "selected excerpts" : "folded output"
         let clipping = clipped == 0 ? "" : " · \(clipped) long lines clipped"

@@ -64,7 +64,7 @@ final class DiagnosticGutter: NSView {
 enum OutputAppearance {
     private static let colors: [OutputHighlight.Role: NSColor] = {
         let values: [(OutputHighlight.Role, UInt32, UInt32)] = [
-            (.error, 0xF08B91, 0xAB303B), (.warning, 0xE9C38B, 0x95520D),
+            (.error, 0xF08B91, 0xAB303B), (.errorMessage, 0xD8A0A5, 0x94464C), (.warning, 0xE9C38B, 0x95520D),
             (.success, 0x8ADDB0, 0x346B39), (.progress, 0x8BB7DF, 0x275AA8),
             (.detail, 0x8FA5BA, 0x626F80), (.reference, 0xA3C8FE, 0x275AA8),
             (.addition, 0x8ADDB0, 0x346B39), (.deletion, 0xF08B91, 0xAB303B),
@@ -85,6 +85,10 @@ enum OutputAppearance {
             if let color = colors[span.role] {
                 result.addAttribute(.foregroundColor, value: color, range: span.range)
             }
+            if span.role == .error || span.role == .success,
+               let font = result.attribute(.font, at: span.range.location, effectiveRange: nil) as? NSFont {
+                result.addAttribute(.font, value: NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask), range: span.range)
+            }
         }
         for marker in presentation.diagnostics {
             if let color = colors[marker.role] {
@@ -93,7 +97,7 @@ enum OutputAppearance {
         }
     }
 
-    // Keep generated line labels and omissions visually separate from the log.
+    // Keep generated line labels and the header visually separate from the log.
     private static let annotations = try! NSRegularExpression(pattern:
         #"(?m)^(?:\[.*\]$|\d+(?:–\d+ ×\d+)?: )"#)
 
