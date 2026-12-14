@@ -705,6 +705,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             split.addSplitViewItem(item)
         }
         configureExecutionControls()
+        input.leadingGroup.addArrangedSubview(captureButton)
+        input.leadingGroup.setCustomSpacing(12, after: input.headingGroup)
         input.headerActions.addArrangedSubview(historyButton)
         output.leadingGroup.addArrangedSubview(outputMode)
         output.headerActions.addArrangedSubview(statusSurface)
@@ -836,15 +838,33 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        updatePasteAvailability()
         if completionFocus && copyButton.isEnabled { focusCopyAction() }
         else if !running { window.makeFirstResponder(input.editor) }
         renderCurrentOutput()
         updateElapsedTimer()
     }
 
+    private func updatePasteAvailability() {
+        let available = !running && !creating && !rawCopyInProgress
+        captureButton.isHidden = running
+        captureButton.isEnabled = available && NSPasteboard.general.availableType(from: [.string]) != nil
+    }
+
     @objc private func capture(_ sender: Any?) {
-        if creating || running || rawCopyInProgress || modalDepth > 0 || workspace?.attachedSheet != nil { showWorkspace(); return }
-        populate(NSPasteboard.general.string(forType: .string))
+        if creating || running || rawCopyInProgress || modalDepth > 0 || workspace?.attachedSheet != nil {
+            showWorkspace()
+            return
+        }
+        let snapshot = NSPasteboard.general.string(forType: .string)
+        if (sender as? NSButton) === captureButton,
+            snapshot?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false
+        {
+            updatePasteAvailability()
+            NSSound.beep()
+            return
+        }
+        populate(snapshot)
     }
 
     #if !BASELINE_WORKSPACE
@@ -1250,7 +1270,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         captureButton.title = "Paste"
         captureButton.image = WorkspaceAppearance.symbol("clipboard", size: 12)
         captureButton.imagePosition = .imageLeading
-        captureButton.controlSize = .regular
+        captureButton.controlSize = .small
         captureButton.font = .systemFont(ofSize: 12, weight: .medium)
         captureButton.isBordered = false
         captureButton.contentTintColor = .secondaryLabelColor
@@ -1340,7 +1360,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let space = NSView()
         space.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let actions = NSStackView(views: [
-            captureButton, runButton, rawButton, logButton, copyButton, stopButton,
+            runButton, rawButton, logButton, copyButton, stopButton,
         ])
         #if !BASELINE_WORKSPACE
         let effects = NSButton(title: "", target: self, action: #selector(showMotion(_:)))
@@ -1386,8 +1406,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         outputMode.setAvailability(output: canCopy, compact: canCopy && compactReady)
         stopButton.isHidden = !running
         stopButton.isEnabled = running && !stopRequested && activeRecord?.status != .cancelling
-        captureButton.isHidden = running
-        captureButton.isEnabled = !running && !creating && !rawCopyInProgress
+        updatePasteAvailability()
         rawButton.isHidden = !hasResult || running
         logButton.isHidden = !hasResult || running
         rawButton.isEnabled = canCopy
@@ -1893,6 +1912,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     if !pasteboard.setString(text, forType: .string) {
                         self.presentError(ContextError("Cannot copy raw output."))
                     }
+                    self.updatePasteAvailability()
                 case .failure(let error): self.presentError(error)
                 }
             }
@@ -1918,6 +1938,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { dismiss(); return false }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        updatePasteAvailability()
+    }
 
     func windowDidResignKey(_ notification: Notification) { hideAfterFocusLoss() }
 
