@@ -70,6 +70,9 @@ final class OutputHighlightTests: XCTestCase {
         XCTAssertTrue(values.contains { $0.0 == " The application failed to launch." && $0.1 == .errorMessage })
         XCTAssertEqual(OutputHighlight.classify(log).diagnostics.map(\.role), [.error, .error])
         XCTAssertNil(OutputHighlight.diagnosticRole("SwiftCompile normal arm64 Compiling error.swift"))
+        XCTAssertNil(OutputHighlight.diagnosticRole("Migrating: create_accounts"))
+        XCTAssertEqual(OutputHighlight.milestoneRole("Application: expires 2026-12-21"), .detail)
+        XCTAssertEqual(OutputHighlight.milestoneRole("Ran 8 tests"), .detail)
     }
 
     func testLongRowsAndUnicodeRanges() {

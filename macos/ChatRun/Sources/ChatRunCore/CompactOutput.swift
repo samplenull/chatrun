@@ -42,14 +42,15 @@ private enum Kind {
     // Diagnose before suppressing progress. A build phase and the enclosing
     // script can have different outcomes, so these matches never set run status.
     private static let outcomePattern = try! NSRegularExpression(pattern:
-        #"(?i)^\s*(?:\*\* |[✔✘] Test run |Executed \d+ tests?|Tests?:|Test session results|Build (?:complete|succeeded)|(?:Installed|Built|Signing|Version|Git):|Fast-forward|Already up to date|HEAD is now at|Preparing worktree|\[[^]]+ [0-9a-f]{7,64}\]|[0-9a-f]{7,64}\.\.[0-9a-f]{7,64}\s+.* -> |Transaction rolled back|Recovered after )|\b\d+ (?:tests? passed|passed|warnings?|errors?)\b"#)
+        #"(?i)^\s*(?:\*\* |[✔✘] Test run |Executed \d+ tests?|Tests?:|Test session results|Build (?:complete|succeeded)|(?:Installed|Built|Signing|Version|Git):|Fast-forward|Already up to date|HEAD is now at|Preparing worktree|\[[^]]+ [0-9a-f]{7,64}\]|[0-9a-f]{7,64}\.\.[0-9a-f]{7,64}\s+.* -> |Transaction rolled back|Recovered after |Migrating:|Dockerfile:)|\b\d+ (?:tests? passed|passed|warnings?|errors?)\b"#)
     private static let progressPattern = try! NSRegularExpression(pattern:
         #"^(?:\[\s*\d+\s*[/／]\s*\d+\s*\](?: Compiling (?:module \d+|[\w./-]+\.swift)| [\w.-]+-product)?|\[Planning deferred tasks\]|Test Case '.+' (?:started\.|passed \([0-9.,]+ seconds\)\.))$"#)
 
     init(_ text: String) {
         let range = NSRange(location: 0, length: text.utf16.count)
-        if OutputHighlight.diagnosticRole(text) == .error { self = .problem }
-        else if OutputHighlight.diagnosticRole(text) == .warning { self = .warning }
+        let diagnostic = OutputHighlight.diagnosticRole(text)
+        if diagnostic == .error { self = .problem }
+        else if diagnostic == .warning { self = .warning }
         else if Self.progressPattern.firstMatch(in: text, range: range) != nil { self = .progress }
         else if OutputHighlight.milestoneRole(text) != nil || Self.outcomePattern.firstMatch(in: text, range: range) != nil { self = .outcome }
         else { self = .other }
@@ -214,8 +215,9 @@ private struct Excerpt {
     private static let contextNoise = try! NSRegularExpression(pattern:
         #"^\s*(?:$|cd\s+|builtin-(?!.*(?:error:|warning:))|/Applications/Xcode\.app/.*(?:/usr/bin/|/Developer/usr/bin/)|Swift(?:Compile|DriverJobDiscovery|ExplicitDependencyGeneratePcm|EmitModule)\b|PruneExplicitPrecompiledModules\b)"#)
 
-    private func usefulContext(_ row: Row) -> Bool {
+    private func usefulContext(_ row: Row, diagnostic: Bool = false) -> Bool {
         if row.kind == .problem || row.kind == .warning || row.kind == .outcome { return true }
+        if diagnostic, row.text.hasPrefix("SwiftCompile "), row.text.utf8.count < 1024 { return true }
         return Self.contextNoise.firstMatch(in: row.text, range: NSRange(location: 0, length: row.text.utf16.count)) == nil
     }
 
@@ -227,7 +229,7 @@ private struct Excerpt {
         }
         if head.count < 3 { head.append(row) }
         if row.kind == .problem {
-            for previous in tail.suffix(5) where usefulContext(previous) { diagnostics.add(previous) }
+            for previous in tail.suffix(5) where usefulContext(previous, diagnostic: true) { diagnostics.add(previous) }
             following = 10
         }
         if following > 0 {

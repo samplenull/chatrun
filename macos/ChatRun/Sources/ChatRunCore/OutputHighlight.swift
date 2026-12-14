@@ -32,20 +32,23 @@ public enum OutputHighlight {
     ]
     // Shared semantic anchors: Compact retains evidence, while the editor colors it.
     private static let milestones = [
-        Rule(#"(?i)^\s*(\*\* [A-Z ]+SUCCEEDED \*\*|App installed:|(?:Application|Widget): expires\b|[✔✓] Test run\b.*\bpassed\b|All (?:checks|tests) (?:complete|passed)\b|Executed \d+ tests?, with 0 failures\b|(?:Tests?:\s*)?\d+ passed\b|Ran \d+ tests?\b|OK$)"#, .success, 1),
-        Rule(#"(?i)^\s*((?:Signing Identity|Provisioning Profile|Version|Signing|Git):|Test session results\b|Tests?:)"#, .detail, 1),
+        Rule(#"(?i)^\s*(\*\* [A-Z ]+SUCCEEDED \*\*|App installed:|[✔✓] Test run\b.*\bpassed\b|All (?:checks|tests) (?:complete|passed)\b|Executed \d+ tests?, with 0 failures\b|(?:Tests?:\s*)?\d+ passed\b|OK$)"#, .success, 1),
+        Rule(#"(?i)^\s*((?:Application|Widget): expires\b|Ran \d+ tests?\b|(?:Version|Signing|Git):|Test session results\b|Tests?:)"#, .detail, 1),
         Rule(#"(?i)^\s*((?:Installing|Launching|Downloading|Uploading)\b.*)"#, .progress, 1)
     ]
 
     // Extra diagnostic anchors used by both views; avoid bare words in filenames.
     private static let additionalDiagnostics = [
-        Rule(#"(?i)^\s*(Undefined symbols\b|ld:|Problem \d+|Dependencies could not be resolved|Your requirements could not be resolved|Process terminated|The following build commands|There (?:was|were) [1-9]\d* failures?|SQLSTATE\b|Dockerfile:|Migrating:)"#, .error, 1),
+        Rule(#"(?i)^\s*(Undefined symbols\b|ld:|Problem \d+|Dependencies could not be resolved|Your requirements could not be resolved|Process terminated|The following build commands|There (?:was|were) [1-9]\d* failures?|SQLSTATE\b)"#, .error, 1),
         Rule(#"(?i)(?:^|\s)((?:fatal|panic|exception|timeout|aborted|denied|failed|crashed)(?:[.!:]|$))"#, .error, 1)
     ]
 
+    private static let diagnosticRules = diagnostics + additionalDiagnostics
+    private static let presentationRules = milestones + rules
+
     static func diagnosticRole(_ text: String) -> Role? {
         let range = NSRange(location: 0, length: text.utf16.count)
-        return (diagnostics + additionalDiagnostics).first {
+        return diagnosticRules.first {
             $0.regex.firstMatch(in: text, range: range) != nil
         }?.role
     }
@@ -134,7 +137,7 @@ public enum OutputHighlight {
                 inDiff = false
             }
 
-            for rule in diagnostics + additionalDiagnostics {
+            for rule in diagnosticRules {
                 if let match = rule.regex.firstMatch(in: content, range: full) {
                     let marker = match.range(at: rule.group)
                     add(marker, rule.role)
@@ -163,7 +166,7 @@ public enum OutputHighlight {
                 }
                 for rule in longStatus { apply(rule) }
             }
-            for rule in milestones + rules { apply(rule) }
+            for rule in presentationRules { apply(rule) }
         }
         return result
     }
