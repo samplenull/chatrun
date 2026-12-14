@@ -42,11 +42,8 @@ including attempts by its own installer.
   selects worktrees by exact branch/path and common-directory identity.
   Headerless captures require an explicit folder every time.
 - Missing worktrees are planned during preflight and created only on Run. Local branches and unambiguous remote branches are resolved automatically; Configure Worktree permits an explicit path, remote or base. No default base is guessed. Git may invoke normal repository hooks during creation. Preparation is logged, and a failed preparation blocks the shell. Stop cancels at the next safe Git operation boundary.
-- Import Alfred Projects explicitly reads a selected state.json and merges
-  only validated, previously unknown aliases. Existing aliases and the
-  source file remain unchanged. No drafts, active commands or run history
-  are migrated. Registered Projects allows explicitly forgetting an alias,
-  without changing Git or deleting files.
+- Registered Projects allows explicitly forgetting an alias without changing
+  Git or deleting files. Existing project registrations are preserved.
 - Review the actual resolved directory, branch and input. Cmd+Return or Run
   launches one finite script. Format warnings require explicit Run Anyway
   confirmation; syntax/context errors cannot be bypassed. Syntax is checked
@@ -73,7 +70,7 @@ including attempts by its own installer.
   decorative, respect Reduce Motion and stop when hidden. See the
   [motion study](WORKSPACE_MOTION.md) for experimental measurements and limitations. Run is emphasized for a fresh task; Stop replaces it while
   running; Copy & Close takes precedence after completion, alongside Run
-  Again. Copy Raw and Full Log are in the More menu. History opens a native
+  Again. Copy Raw and Full Log are in the dropdown beside Copy & Close. History opens a native
   menu without consuming editor width. Context and the last-run hint are
   separated in the footer. No continuous timer/spinner while hidden or idle.
 

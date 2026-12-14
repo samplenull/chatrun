@@ -452,11 +452,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         menu.addItem(item("Capture Clipboard", #selector(capture(_:))))
         menu.addItem(item("Show Workspace", #selector(resume(_:))))
-        #if !BASELINE_WORKSPACE
-        menu.addItem(.separator())
-        #endif
-        menu.addItem(item("Import Alfred Projects…", #selector(importProjects(_:))))
         if !projects.isEmpty {
+            #if !BASELINE_WORKSPACE
+            menu.addItem(.separator())
+            #endif
             let manage = NSMenuItem(title: "Registered Projects", action: nil, keyEquivalent: "")
             let aliases = NSMenu()
             for project in projects.values.sorted(by: { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) {
@@ -1176,50 +1175,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
     }
 
-    @objc private func importProjects(_ sender: Any?) {
-        guard !running, !creating, !rawCopyInProgress, registryError == nil else { return }
-        showWorkspace()
-        guard let window = workspace, window.attachedSheet == nil else { return }
-        let panel = NSOpenPanel()
-        panel.title = "Import Alfred Project Registry"
-        panel.message = "Choose Alfred's state.json. Only validated project aliases will be imported."
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        panel.allowsMultipleSelection = false
-        panel.directoryURL = supportDirectory.deletingLastPathComponent()
-            .appendingPathComponent("Alfred/Workflow Data/com.samplenull.chatrun", isDirectory: true)
-        panel.beginSheetModal(for: window) { [weak self] response in
-            guard let self, response == .OK, let source = panel.url else { return }
-            self.setBusy(true)
-            let registry = self.projects
-            let store = self.store
-            self.contextQueue.async {
-                let result = Result { try store.previewAlfredImport(from: source, existing: registry) }
-                DispatchQueue.main.async {
-                    switch result {
-                    case .failure(let error):
-                        self.setBusy(false); self.refreshContext(); self.presentError(error)
-                    case .success(let plan):
-                        let alert = NSAlert()
-                        alert.messageText = "Import \(plan.imported.count) project aliases?"
-                        alert.informativeText = "Existing aliases, Alfred state and all run history remain unchanged. \(plan.skipped) unavailable or conflicting entries will be skipped.\n\n" + plan.imported.joined(separator: ", ")
-                        if plan.imported.isEmpty {
-                            alert.addButton(withTitle: "OK")
-                            alert.beginSheetModal(for: window) { _ in self.setBusy(false); self.refreshContext() }
-                            return
-                        }
-                        alert.addButton(withTitle: "Import")
-                        alert.addButton(withTitle: "Cancel")
-                        alert.beginSheetModal(for: window) { response in
-                            guard response == .alertFirstButtonReturn else { self.setBusy(false); self.refreshContext(); return }
-                            self.saveRegistry(plan.projects)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     @objc private func forgetProject(_ sender: NSMenuItem) {
         guard !running, !creating, !rawCopyInProgress, registryError == nil,
               let key = sender.representedObject as? String, let project = projects[key] else { return }
@@ -1290,12 +1245,23 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             button.toolTip = help
             WorkspaceAppearance.action(button, destructive: button === stopButton)
         }
-        WorkspaceAppearance.subtle(captureButton, symbol: "clipboard", help: "Capture Clipboard")
+        WorkspaceAppearance.action(captureButton)
+        captureButton.title = "Capture Clipboard"
+        captureButton.image = WorkspaceAppearance.symbol("clipboard")
+        captureButton.imagePosition = .imageLeading
+        captureButton.isBordered = true
+        captureButton.contentTintColor = .secondaryLabelColor
+        captureButton.toolTip = "Capture clipboard for review; Run executes the script"
+        captureButton.setAccessibilityLabel("Capture Clipboard")
         captureButton.target = self
         captureButton.action = #selector(capture(_:))
-        WorkspaceAppearance.subtle(moreButton, symbol: "ellipsis", help: "More actions")
+
+        WorkspaceAppearance.subtle(moreButton, symbol: "chevron.down", help: "More output actions")
+        moreButton.image = WorkspaceAppearance.symbol("chevron.down", size: 11)
+        WorkspaceAppearance.tint(moreButton, primary: true)
         moreButton.target = self
         moreButton.action = #selector(showWorkspaceActions(_:))
+        moreButton.isHidden = true
         outputMode.controlSize = .small
         outputMode.selectedSegment = 0
         outputMode.target = self
@@ -1364,21 +1330,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         let space = NSView()
         space.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let actions = NSStackView(views: [captureButton, moreButton, runButton, copyButton, stopButton])
+        let actions = NSStackView(views: [captureButton, runButton, copyButton, moreButton, stopButton])
         #if !BASELINE_WORKSPACE
-        let effects = NSButton(title: "Effects", target: self, action: #selector(showMotion(_:)))
-        effects.image = WorkspaceAppearance.symbol("sparkles")
-        effects.imagePosition = .imageLeading
-        effects.bezelStyle = .rounded
-        effects.isBordered = false
+        let effects = NSButton(title: "", target: self, action: #selector(showMotion(_:)))
+        WorkspaceAppearance.subtle(effects, symbol: "sparkles", help: "Effects")
         effects.contentTintColor = .secondaryLabelColor
-        effects.toolTip = "Compare workspace motion"
         actions.insertArrangedSubview(effects, at: 0)
         #endif
         actions.orientation = .horizontal
         actions.alignment = .centerY
         actions.spacing = 10
-        actions.setCustomSpacing(16, after: moreButton)
+        actions.setCustomSpacing(3, after: copyButton)
         let header = NSStackView(views: [brand, space, actions])
         header.orientation = .horizontal
         header.alignment = .centerY
@@ -1396,12 +1358,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             item.isEnabled = enabled
             menu.addItem(item)
         }
-        let canRead = displayedRecord != nil && !running && !creating && !rawCopyInProgress
+        let canRead = displayedRecord.map { !$0.status.active } == true && runStore != nil &&
+            !running && !creating && !rawCopyInProgress
         add("Copy Raw Output", action: #selector(copyRawOutput(_:)), enabled: canRead)
         add("Reveal Full Log in Finder", action: #selector(revealLog(_:)), enabled: canRead)
-        menu.addItem(.separator())
-        add("Capture Clipboard", action: #selector(capture(_:)), enabled: !running && !creating && !rawCopyInProgress)
-        add("Import Alfred Projects…", action: #selector(importProjects(_:)), enabled: !running && !creating && !rawCopyInProgress)
         // Menu tracking is synchronous. Prevent auto-hide while it is open.
         modalDepth += 1
         defer { modalDepth -= 1 }
@@ -1433,8 +1393,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         stopButton.isEnabled = running && !stopRequested && activeRecord?.status != .cancelling
         captureButton.isHidden = running
         captureButton.isEnabled = !running && !creating && !rawCopyInProgress
-        moreButton.isHidden = running
-        moreButton.isEnabled = !running && !creating && !rawCopyInProgress
+        moreButton.isHidden = !hasResult || running
+        moreButton.isEnabled = canCopy
         runButton.isHidden = running || inspection != nil
         copyButton.isHidden = !hasResult || running
         WorkspaceAppearance.tint(runButton, primary: !hasResult)
