@@ -33,7 +33,7 @@ including attempts by its own installer.
 - Dev capture shortcut: Control–Option–Command–R. Stable default:
   Option–Command–R. Three selectable shortcuts are available from the menu.
   Registration conflicts are reported. Capture reads the clipboard but never
-  executes it. The Paste action in the Input header replaces the draft with
+  executes it. The Paste action beside History in the Input header replaces the draft with
   clipboard text for review. The workspace does not inspect the clipboard
   before an explicit capture; an empty Paste leaves the existing draft intact. Show Workspace resumes the current in-memory task. Click the
   menu bar icon to show the workspace; right-click or Control-click for its menu.

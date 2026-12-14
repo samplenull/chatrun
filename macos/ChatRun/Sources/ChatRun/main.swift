@@ -560,6 +560,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         typographyMenu.addItem(ligatures)
         fontItem.submenu = typographyMenu
         menu.addItem(fontItem)
+        #if !BASELINE_WORKSPACE
+        if let motion {
+            let effects = NSMenuItem(title: "Effects", action: nil, keyEquivalent: "")
+            effects.submenu = motion.menu(sampleAllowed: isDev && !running && !creating &&
+                inspection == nil && !rawCopyInProgress && input.editor.string.isEmpty)
+            menu.addItem(effects)
+        } else {
+            menu.addItem(item("Effects…", #selector(showMotionSettings(_:))))
+        }
+        #endif
         if shortcut == nil {
             let message = NSMenuItem(title: "Shortcut unavailable", action: nil, keyEquivalent: "")
             message.isEnabled = false
@@ -574,9 +584,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
         let event = NSApp.currentEvent
         if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
+            rebuildMenu()
             let menu = statusMenu
+            modalDepth += 1
             sender.highlight(true)
-            defer { sender.highlight(false) }
+            defer {
+                sender.highlight(false)
+                modalDepth -= 1
+                hideAfterFocusLoss()
+            }
             let anchor = NSPoint(x: sender.bounds.minX,
                                  y: sender.isFlipped ? sender.bounds.maxY : sender.bounds.minY)
             menu.popUp(positioning: nil, at: anchor, in: sender)
@@ -708,9 +724,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         _ = input.view
         _ = output.view
         configureExecutionControls()
-        input.leadingGroup.addArrangedSubview(captureButton)
-        input.leadingGroup.setCustomSpacing(12, after: input.headingGroup)
+        input.headerActions.addArrangedSubview(captureButton)
         input.headerActions.addArrangedSubview(historyButton)
+        input.headerActions.setCustomSpacing(16, after: captureButton)
         output.leadingGroup.addArrangedSubview(outputMode)
         output.headerActions.addArrangedSubview(statusSurface)
         let header = makeWorkspaceHeader()
@@ -873,13 +889,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         populate(MotionLab.sample)
     }
 
-    @objc private func showMotion(_ sender: NSButton) {
-        guard let menu = motion?.menu(sampleAllowed: isDev && !running && !creating && inspection == nil &&
-            !rawCopyInProgress && input.editor.string.isEmpty) else { return }
+    @objc private func showMotionSettings(_ sender: NSMenuItem) {
+        showWorkspace()
+        guard let menu = motion?.menu(sampleAllowed: isDev && !running && !creating &&
+            inspection == nil && !rawCopyInProgress && input.editor.string.isEmpty),
+            let button = statusItem.button
+        else { return }
         modalDepth += 1
-        defer { modalDepth -= 1 }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -5), in: sender)
-        hideAfterFocusLoss()
+        defer {
+            modalDepth -= 1
+            hideAfterFocusLoss()
+        }
+        let anchor = NSPoint(x: button.bounds.minX,
+                             y: button.isFlipped ? button.bounds.maxY : button.bounds.minY)
+        menu.popUp(positioning: nil, at: anchor, in: button)
     }
 
     @objc private func motionPreferenceChanged() {
@@ -1362,12 +1385,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let actions = NSStackView(views: [
             runButton, rawButton, logButton, copyButton, stopButton,
         ])
-        #if !BASELINE_WORKSPACE
-        let effects = NSButton(title: "", target: self, action: #selector(showMotion(_:)))
-        WorkspaceAppearance.subtle(effects, symbol: "sparkles", help: "Effects")
-        effects.contentTintColor = .secondaryLabelColor
-        actions.insertArrangedSubview(effects, at: 0)
-        #endif
         actions.orientation = .horizontal
         actions.alignment = .centerY
         actions.spacing = 10
