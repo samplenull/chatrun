@@ -322,6 +322,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let statusGlyph = NSImageView()
     private let lastRunLabel = NSTextField(labelWithString: "")
     private let contextGlyph = NSImageView()
+    private let projectLabel = NSTextField(labelWithString: "")
+    private let branchGlyph = NSImageView()
+    private let branchLabel = NSTextField(labelWithString: "")
     private let historyButton = NSButton(title: "History", target: nil, action: nil)
     private let statusLabel = NSTextField(labelWithString: "Ready")
     private let outputMode = NSSegmentedControl(labels: ["Output", "Compact"], trackingMode: .selectOne, target: nil, action: nil)
@@ -720,6 +723,23 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         footer.textColor = .secondaryLabelColor
         footer.lineBreakMode = .byTruncatingMiddle
         footer.setAccessibilityLabel("Input context and validation")
+        footer.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        for label in [projectLabel, branchLabel] {
+            label.font = .systemFont(ofSize: 12, weight: .medium)
+            label.lineBreakMode = .byTruncatingMiddle
+            label.isHidden = true
+            label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        }
+        projectLabel.textColor = .labelColor
+        projectLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        branchLabel.textColor = .systemBlue
+        branchLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        branchGlyph.image = WorkspaceAppearance.symbol("arrow.triangle.branch", size: 12)
+        branchGlyph.contentTintColor = .systemBlue
+        branchGlyph.isHidden = true
+        branchGlyph.translatesAutoresizingMaskIntoConstraints = false
+        branchGlyph.widthAnchor.constraint(equalToConstant: 15).isActive = true
+        branchGlyph.heightAnchor.constraint(equalToConstant: 15).isActive = true
         background.addSubview(splitContent)
         header.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(header)
@@ -734,22 +754,30 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             button.setContentHuggingPriority(.required, for: .horizontal)
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
+        createButton.title = ""
+        createButton.image = WorkspaceAppearance.symbol("slider.horizontal.3", size: 13)
+        createButton.imagePosition = .imageOnly
+        createButton.toolTip = "Configure Worktree…"
+        createButton.setAccessibilityLabel("Configure Worktree")
         contextGlyph.image = WorkspaceAppearance.symbol("folder", size: 12)
         contextGlyph.contentTintColor = .secondaryLabelColor
         contextGlyph.translatesAutoresizingMaskIntoConstraints = false
         contextGlyph.widthAnchor.constraint(equalToConstant: 15).isActive = true
         contextGlyph.heightAnchor.constraint(equalToConstant: 15).isActive = true
-        footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        footer.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         lastRunLabel.font = .systemFont(ofSize: 11)
         lastRunLabel.textColor = .tertiaryLabelColor
         lastRunLabel.lineBreakMode = .byTruncatingTail
-        lastRunLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        lastRunLabel.setContentCompressionResistancePriority(.init(rawValue: 240), for: .horizontal)
         let space = NSView()
         space.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let bar = NSStackView(views: [contextGlyph, footer, chooseButton, createButton, space, lastRunLabel])
+        let bar = NSStackView(views: [contextGlyph, projectLabel, branchGlyph, branchLabel, space,
+                                      footer, chooseButton, createButton, lastRunLabel])
         bar.orientation = .horizontal
         bar.alignment = .centerY
-        bar.spacing = 7
+        bar.spacing = 9
+        bar.setCustomSpacing(4, after: contextGlyph)
+        bar.setCustomSpacing(4, after: branchGlyph)
         bar.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(bar)
         NSLayoutConstraint.activate([
@@ -873,6 +901,41 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         refreshContext()
     }
 
+    // Keep identity separate from transient validation and preparation messages.
+    // The full canonical path remains visible on hover, including before Run.
+    private func setFooter(project: String? = nil, target: Target? = nil,
+                           message: String? = nil, color: NSColor = .secondaryLabelColor,
+                           detail: String? = nil) {
+        let name = project ?? target.map { URL(fileURLWithPath: $0.path).lastPathComponent }
+        projectLabel.stringValue = name ?? ""
+        projectLabel.isHidden = name == nil
+        branchLabel.stringValue = target?.branch ?? ""
+        branchLabel.isHidden = target?.branch == nil
+        branchGlyph.isHidden = branchLabel.isHidden
+        footer.stringValue = message ?? ""
+        footer.textColor = color
+        footer.isHidden = message == nil || message == ""
+        let tooltip = [project.map { "Project: \($0)" }, target.flatMap(\.branch).map { "Branch: \($0)" },
+                       target.map { "Path: \($0.path)" }, detail ?? message]
+            .compactMap { $0 }.joined(separator: "\n")
+        for view in [contextGlyph, projectLabel, branchGlyph, branchLabel, footer] as [NSView] {
+            view.toolTip = tooltip.isEmpty ? nil : tooltip
+        }
+    }
+
+    private func setPlannedFooter(project: String?, plan: Context.WorktreePlan, warning: String? = nil) {
+        let message: String
+        switch plan.source {
+        case .fetch: message = "Fetch & create on Run"
+        case .base: message = "New branch & worktree on Run"
+        case .local, .tracking: message = "Create worktree on Run"
+        }
+        setFooter(project: project, target: plan.target,
+                  message: [warning, message].compactMap { $0 }.joined(separator: "  ·  "),
+                  color: .systemOrange,
+                  detail: [warning, plan.summary + " on Run"].compactMap { $0 }.joined(separator: "\n"))
+    }
+
     private func refreshContext() {
         pending?.cancel()
         revision += 1
@@ -888,14 +951,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         guard captured, !creating, !running, inspection == nil else { return }
         let script = input.editor.string
         highlightScript(script)
-        if let clipboardError { footer.stringValue = clipboardError; return }
+        if let clipboardError { setFooter(message: clipboardError); return }
         guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            footer.stringValue = "Input is empty."; return
+            setFooter(message: "Input is empty."); return
         }
         guard script.utf8.count <= 60 * 1024 else {
-            footer.stringValue = "Input exceeds 60 KiB."; return
+            setFooter(message: "Input exceeds 60 KiB.", color: .systemOrange); return
         }
-        if let registryError { footer.stringValue = "Project registry unavailable: " + registryError; return }
+        if let registryError { setFooter(message: "Project registry unavailable: " + registryError, color: .systemRed); return }
         do {
             let headers = try Headers.parse(script)
             if lastHeaders != headers { chosen = nil }
@@ -904,7 +967,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             chooseButton.title = headers.project == nil ? "Choose Folder…" : (entry == nil ? "Register Project…" : "Choose Worktree…")
             chooseButton.isEnabled = true
             chooseButton.isHidden = false
-            footer.stringValue = "Resolving context…"
+            setFooter(project: headers.project, message: "Resolving context…")
             let registry = projects
             let selected = chosen
             let work = DispatchWorkItem { [weak self] in
@@ -921,7 +984,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     guard let self, self.revision == token, !self.creating else { return }
                     switch result {
                     case .success(let (resolved, plan)):
-                        let label = [headers.project, resolved.branch, resolved.path].compactMap { $0 }.joined(separator: "  ·  ")
                         switch syntax {
                         case .success:
                             self.target = resolved
@@ -932,27 +994,33 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                             if let previous = self.records.first(where: { !$0.status.active && $0.fingerprint == fingerprint }) {
                                 self.historyHint = self.lastRunDescription(previous)
                             }
-                            self.footer.stringValue = [Context.formatWarning(script), plan.map { $0.summary + " on Run" }, label]
-                                .compactMap { $0 }.joined(separator: "  ·  ")
+                            let warning = Context.formatWarning(script)
+                            if let plan {
+                                self.setPlannedFooter(project: headers.project, plan: plan, warning: warning)
+                            } else {
+                                self.setFooter(project: headers.project, target: resolved, message: warning,
+                                               color: warning == nil ? .secondaryLabelColor : .systemOrange)
+                            }
                         case .failure(let error):
-                            self.footer.stringValue = label + "  ·  " + error.localizedDescription
+                            self.setFooter(project: headers.project, target: resolved,
+                                           message: error.localizedDescription, color: .systemRed)
                         }
-                        self.footer.toolTip = self.footer.stringValue
                     case .failure(let error):
-                        self.footer.stringValue = [Context.formatWarning(script), error.localizedDescription].compactMap { $0 }.joined(separator: "  ·  ")
-                        self.footer.toolTip = self.footer.stringValue
+                        var messages = [Context.formatWarning(script), error.localizedDescription].compactMap { $0 }
                         if case .success = syntax {
                             self.createButton.isEnabled = entry?.common != nil && headers.branch != nil
                         } else if case .failure(let syntaxError) = syntax {
-                            self.footer.stringValue += "  ·  " + syntaxError.localizedDescription
+                            messages.append(syntaxError.localizedDescription)
                         }
+                        self.setFooter(project: headers.project, message: messages.joined(separator: "  ·  "),
+                                       color: .systemOrange)
                     }
                     self.updateActions()
                 }
             }
             pending = work
             contextQueue.asyncAfter(deadline: .now() + 0.18, execute: work)
-        } catch { footer.stringValue = error.localizedDescription }
+        } catch { setFooter(message: error.localizedDescription, color: .systemRed) }
     }
 
     // Temporary attributes leave the literal script, selection and undo history intact.
@@ -1096,8 +1164,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                                         self.worktreePlan = plan
                                         self.createButton.isEnabled = true
                                         self.chooseButton.isEnabled = false
-                                        self.footer.stringValue = plan.summary + " on Run  ·  " + plan.target.path
-                                        self.footer.toolTip = self.footer.stringValue
+                                        self.setPlannedFooter(project: name, plan: plan, warning: Context.formatWarning(script))
                                         self.updateActions()
                                     }
                                 }
@@ -1197,7 +1264,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         input.editor.isEditable = !busy && !running && inspection == nil
         chooseButton.isEnabled = false
         createButton.isEnabled = false
-        if busy { footer.stringValue = "Updating project context…" }
+        if busy { setFooter(message: "Updating project context…") }
         updateActions()
         if !busy { hideAfterFocusLoss() }
     }
@@ -1377,9 +1444,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let hint = inspection == nil ? (historyHint ?? currentRecord.map(lastRunDescription)) : nil
         lastRunLabel.stringValue = hint ?? ""
         lastRunLabel.toolTip = currentRecord.map { "\($0.startedAt.formatted(date: .abbreviated, time: .standard)) · \(hint ?? "")" } ?? hint
-        lastRunLabel.isHidden = hint == nil || running || creating
+        lastRunLabel.isHidden = hint == nil || running || creating || worktreePlan != nil
         if let runStoreError, !running, captured, target != nil {
-            footer.stringValue = "Run storage unavailable: " + runStoreError
+            setFooter(project: lastHeaders?.project, target: target,
+                      message: "Run storage unavailable: " + runStoreError, color: .systemRed)
         }
         updateStatus()
     }
@@ -1418,7 +1486,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         input.editor.isEditable = false
         chooseButton.isEnabled = false
         createButton.isEnabled = false
-        footer.stringValue = [preparation == nil ? nil : "Preparing workspace", lastHeaders?.project, expected.branch, expected.path].compactMap { $0 }.joined(separator: "  ·  ")
+        setFooter(project: lastHeaders?.project, target: expected,
+                  message: preparation == nil ? nil : "Preparing workspace", color: .systemOrange)
         updateActions()
         updateElapsedTimer()
         runner.start(script: script, expected: expected, projects: projects, chosen: chosen, preparation: preparation)
@@ -1441,8 +1510,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             input.editor.isEditable = true
             updateElapsedTimer()
             refreshContext()
-            footer.stringValue = reason
-            footer.toolTip = reason
+            setFooter(project: lastHeaders?.project, message: reason, color: .systemRed)
             if workspace?.isVisible == true { presentError(ContextError(reason)) }
         case .update(let record, let data, let truncated):
             guard running else { return }
@@ -1452,6 +1520,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             activeRecord = record
             currentData = data
             currentTruncated = truncated
+            if record.status == .running && footer.stringValue == "Preparing workspace" {
+                setFooter(project: record.project, target: record.target)
+            }
             if !record.status.active {
                 running = false
                 activeRecord = nil
@@ -1463,9 +1534,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 rebuildHistory()
                 completionFocus = true
                 historyHint = lastRunDescription(record)
-                footer.stringValue = [record.project, record.target.branch, record.target.path, record.error]
-                    .compactMap { $0 }.joined(separator: "  ·  ")
-                footer.toolTip = footer.stringValue
+                setFooter(project: record.project, target: record.target,
+                          message: record.error, color: .systemRed)
                 refreshContext()
                 resetOutputMode()
             }
@@ -1742,9 +1812,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     self.highlightScript(script)
                     self.setBusy(false)
                     self.input.editor.isEditable = false
-                    self.footer.stringValue = ["Viewing saved run", record.project, record.target.branch, record.target.path, record.error]
-                        .compactMap { $0 }.joined(separator: "  ·  ")
-                    self.footer.toolTip = self.footer.stringValue
+                    self.setFooter(project: record.project, target: record.target, message: "Viewing saved run",
+                                   detail: ["Viewing saved run", record.error].compactMap { $0 }.joined(separator: "\n"))
                     self.resetOutputMode()
                     self.renderCurrentOutput()
                     self.updateActions()
@@ -1810,7 +1879,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         self.worktreePlan = nil
                         self.chooseButton.isEnabled = false
                         self.createButton.isEnabled = false
-                        self.footer.stringValue = "Capture a shell snippet to begin."
+                        self.setFooter(message: "Capture a shell snippet to begin.")
                     }
                     self.updateActions()
                     self.dismiss()
