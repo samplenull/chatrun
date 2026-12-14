@@ -327,7 +327,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let branchLabel = NSTextField(labelWithString: "")
     private let historyButton = NSButton(title: "History", target: nil, action: nil)
     private let statusLabel = NSTextField(labelWithString: "Ready")
-    private let outputMode = NSSegmentedControl(labels: ["Output", "Compact"], trackingMode: .selectOne, target: nil, action: nil)
+    private let outputMode = OutputTabs()
     private var compactTask: Task<Void, Never>?
     private var compactOutput: CompactOutput?
     private var offersCompact = false
@@ -699,7 +699,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         split.splitView.autosaveName = "WorkspaceSplit"
         for pane in [input, output] {
             let item = NSSplitViewItem(viewController: pane)
-            item.minimumThickness = 300
+            item.minimumThickness = pane === output ? 370 : 300
             item.canCollapse = false
             split.addSplitViewItem(item)
         }
@@ -1262,15 +1262,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         moreButton.target = self
         moreButton.action = #selector(showWorkspaceActions(_:))
         moreButton.isHidden = true
-        outputMode.controlSize = .small
-        outputMode.selectedSegment = 0
-        outputMode.target = self
-        outputMode.action = #selector(changeOutputMode(_:))
-        outputMode.isHidden = true
-        outputMode.setEnabled(false, forSegment: 1)
-        outputMode.setAccessibilityLabel("Output and report format")
-        outputMode.setToolTip("Show the original preview and copy the standard report", forSegment: 0)
-        outputMode.setToolTip("Scan the saved log and copy a compact report with numbered excerpts", forSegment: 1)
+        outputMode.configure(target: self, action: #selector(changeOutputMode(_:)))
+        outputMode.setAvailability(output: false, compact: false)
+        output.headingGroup.isHidden = true
         stopButton.isHidden = true
         copyButton.isHidden = true
         statusLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
@@ -1386,9 +1380,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         historyButton.isEnabled = !running && !creating && !rawCopyInProgress && !records.isEmpty
         chooseButton.isHidden = running || creating || inspection != nil || !chooseButton.isEnabled
         createButton.isHidden = running || creating || inspection != nil || !createButton.isEnabled
-        outputMode.isHidden = !hasResult || !offersCompact || running
-        outputMode.isEnabled = canCopy
-        outputMode.setEnabled(canCopy && offersCompact, forSegment: 1)
+        outputMode.setAvailability(output: canCopy, compact: canCopy && offersCompact)
         stopButton.isHidden = !running
         stopButton.isEnabled = running && !stopRequested && activeRecord?.status != .cancelling
         captureButton.isHidden = running
@@ -1400,7 +1392,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         WorkspaceAppearance.tint(runButton, primary: !hasResult)
         WorkspaceAppearance.tint(copyButton, primary: true)
         WorkspaceAppearance.tint(stopButton, destructive: true)
-        output.headingGroup.isHidden = !outputMode.isHidden
         let hint = inspection == nil ? (historyHint ?? currentRecord.map(lastRunDescription)) : nil
         lastRunLabel.stringValue = hint ?? ""
         lastRunLabel.toolTip = currentRecord.map { "\($0.startedAt.formatted(date: .abbreviated, time: .standard)) · \(hint ?? "")" } ?? hint
@@ -1497,7 +1488,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 setFooter(project: record.project, target: record.target,
                           message: record.error, color: .systemRed)
                 refreshContext()
-                resetOutputMode()
+                resetOutputMode(preferCompact: true)
             }
             output.streaming = true
             #if !BASELINE_WORKSPACE
@@ -1513,7 +1504,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             #if !BASELINE_WORKSPACE
             if !running { motion?.finish(record.status) }
             #endif
-            if !running, workspace?.isVisible == true { focusCopyAction() }
+            if !running, workspace?.isVisible == true, copyButton.isEnabled { focusCopyAction() }
         }
     }
 
@@ -1555,18 +1546,34 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         syncOutcomeBorder()
     }
 
-    private func resetOutputMode() {
+    private func resetOutputMode(preferCompact: Bool = false) {
         compactTask?.cancel()
         compactTask = nil
         compactOutput = nil
         outputMode.selectedSegment = 0
+        outputMode.resetCompactHelp()
         let data = inspection == nil ? currentData : inspectionData
-        offersCompact = displayedRecord != nil && (data.count >= 4096 ||
-            data.lazy.filter { $0 == 10 || $0 == 13 }.prefix(40).count == 40)
+        let truncated = inspection == nil ? currentTruncated : inspectionTruncated
+        let policy = CompactOutput.availability(preview: data, truncated: truncated)
+        offersCompact = displayedRecord.map { !$0.status.active } == true && policy.offered
+        if preferCompact, offersCompact, policy.automatic,
+           let record = displayedRecord, let store = runStore {
+            outputMode.selectedSegment = 1
+            scanCompact(record: record, store: store, automatic: true)
+        }
     }
 
-    @objc private func changeOutputMode(_ sender: NSSegmentedControl) {
-        guard let record = displayedRecord, let store = runStore else { return }
+    @objc private func changeOutputMode(_ sender: NSButton) {
+        guard !running, sender.isEnabled, let record = displayedRecord, let store = runStore else {
+            outputMode.refreshSelection()
+            return
+        }
+        guard outputMode.selectedSegment != sender.tag else {
+            outputMode.refreshSelection()
+            return
+        }
+        outputMode.selectedSegment = sender.tag
+        completionFocus = false
         compactTask?.cancel()
         compactTask = nil
         updateActions()
@@ -1577,6 +1584,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         output.editor.scrollToBeginningOfDocument(nil)
         guard compactOutput == nil else { return }
+        scanCompact(record: record, store: store, automatic: false)
+    }
+
+    private func scanCompact(record: RunRecord, store: RunStore, automatic: Bool) {
         let file = store.logURL(record.id)
         compactTask = Task.detached(priority: .userInitiated) { [weak self] in
             let result = Result { try CompactOutput(file: file, runID: record.id) }
@@ -1589,11 +1600,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 case .success(let compact): self.compactOutput = compact
                 case .failure(let error):
                     self.outputMode.selectedSegment = 0
-                    self.presentError(error)
+                    self.outputMode.setCompactHelp("Compact unavailable: " + error.localizedDescription)
+                    if !automatic, self.workspace?.isVisible == true { self.presentError(error) }
                 }
                 self.updateActions()
                 self.renderCurrentOutput()
                 if self.showingCompact { self.output.editor.scrollToBeginningOfDocument(nil) }
+                if automatic, self.completionFocus, let window = self.workspace, window.isVisible,
+                   self.copyButton.isEnabled, window.firstResponder !== self.input.editor,
+                   window.firstResponder !== self.output.editor {
+                    self.focusCopyAction()
+                }
             }
         }
     }

@@ -14,6 +14,22 @@ final class CompactOutputTests: XCTestCase {
         return try CompactOutput(file: url, runID: UUID()).text
     }
 
+    func testCompactPresentationThresholds() {
+        func policy(_ text: String) -> (offered: Bool, automatic: Bool) {
+            CompactOutput.availability(preview: Data(text.utf8), truncated: false)
+        }
+        XCTAssertFalse(policy("short output").offered)
+        XCTAssertFalse(policy(String(repeating: "x\r\n", count: 39)).offered)
+        XCTAssertTrue(policy(String(repeating: "x\r\n", count: 40)).offered)
+        XCTAssertFalse(policy(String(repeating: "x\r\n", count: 119)).automatic)
+        XCTAssertTrue(policy(String(repeating: "x\r\n", count: 120)).automatic)
+        XCTAssertTrue(policy(String(repeating: "x\r", count: 120)).automatic)
+        XCTAssertTrue(policy(String(repeating: "x", count: 4096)).offered)
+        XCTAssertFalse(policy(String(repeating: "x", count: 16383)).automatic)
+        XCTAssertTrue(policy(String(repeating: "x", count: 16384)).automatic)
+        XCTAssertTrue(CompactOutput.availability(preview: Data(), truncated: true).automatic)
+    }
+
     func testSuppliedLabelsAndEvidence() throws {
         struct Labels: Decodable {
             struct Fact: Decodable { let anyOfLineNumbers: [Int] }

@@ -5,6 +5,22 @@ public struct CompactOutput: Sendable {
     public let runID: UUID
     public let text: String
 
+    /// Keep live output untouched. The UI uses this policy only for saved runs.
+    /// CRLF counts once, while standalone CR progress updates count as rows.
+    public static func availability(preview: Data, truncated: Bool) -> (offered: Bool, automatic: Bool) {
+        if truncated || preview.count >= 16 * 1024 { return (true, true) }
+        var breaks = 0
+        var previousCR = false
+        for byte in preview {
+            if byte == 13 || (byte == 10 && !previousCR) {
+                breaks += 1
+                if breaks >= 120 { return (true, true) }
+            }
+            previousCR = byte == 13
+        }
+        return (preview.count >= 4096 || breaks >= 40, false)
+    }
+
     public init(file: URL, runID: UUID) throws {
         self.runID = runID
         let file = try FileHandle(forReadingFrom: file)

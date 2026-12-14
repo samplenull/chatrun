@@ -76,21 +76,24 @@ including attempts by its own installer.
 
 ## Compact reports
 
-For completed runs with at least 4 KiB or 40 line breaks in the preview,
-the output header offers **Output / Compact**, including in History.
-Each run opens in Output. Copy & Close copies the usual report with its
-64 KiB preview. Select Compact to read the full saved file in the background.
+The output header has separate **Output / Compact** tabs. During a run,
+Output remains selected. Compact becomes available after completion with at
+least 4 KiB or 40 line breaks; new runs automatically select Compact at
+16 KiB, 120 line breaks or a truncated preview. Smaller runs and historical
+results open in Output. Copy & Close copies the usual report with its
+64 KiB preview. Compact reads the full saved file in the background and
+falls back to Output if automatic scanning fails.
 Inspect the numbered evidence, then use **Copy Compact & Close** or
 Cmd+Shift+Return to copy that exact body with the saved script, working
 directory, Git branch, status, exit code and any runner error. Switching
 back to Output cancels a pending scan. Copy Raw Output and Reveal Full Log
-in Finder remain available in More.
+in Finder remain available in the dropdown beside Copy & Close.
 
-Compact is deterministic and runs on demand. It replaces the experimental
+Compact is deterministic and scans only completed logs. It replaces the experimental
 local model and requires no Apple Intelligence setup. Numbers refer to
 sanitized lines. Consecutive identical lines use a range and repetition
 count. Routine build/test progress and runs of ten or more rows differing
-only by a single incrementing number keep the endpoints. Gaps show the
+only by a single incrementing number keep the endpoints. Gaps in original line numbers identify
 omitted ranges. Treat the result as an excerpt, especially for tabular data,
 parallel tasks or unfamiliar tools.
 
