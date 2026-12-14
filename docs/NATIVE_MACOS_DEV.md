@@ -2,7 +2,7 @@
 
 The Alfred v0.1.8 prototype remains unchanged. The native package is under
 `macos/ChatRun`; see [handoff](NATIVE_MACOS_HANDOFF.md) for the product contract.
-Native 0.3.0 supports separate Dev and Stable installations. The Stable build is intended for local use; complete the acceptance checks on the target Mac before relying on it for critical commands.
+Native 0.5.0 supports separate Dev and Stable installations. The Stable build is intended for local use; complete the acceptance checks on the target Mac before relying on it for critical commands.
 
 ## Build and install
 
