@@ -61,7 +61,11 @@ private final class OutputTabButton: NSButton {
 final class OutputTabs: NSStackView {
     private let output = OutputTabButton("Output", symbol: "text.alignleft", index: 0, width: 96)
     private let compact = OutputTabButton("Compact", symbol: "line.3.horizontal.decrease", index: 1, width: 108)
-    var selectedSegment = 0 { didSet { if oldValue != selectedSegment { refreshSelection() } } } }
+    var selectedSegment = 0 {
+        didSet {
+            if oldValue != selectedSegment { refreshSelection() }
+        }
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
