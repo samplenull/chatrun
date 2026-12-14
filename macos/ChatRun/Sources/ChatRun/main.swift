@@ -351,12 +351,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var historyHint: String?
     private let footer = NSTextField(labelWithString: "Capture a shell snippet to begin.")
     private let chooseButton = NSButton(title: "Choose Folder…", target: nil, action: nil)
-    private let createButton = NSButton(title: "Create Worktree…", target: nil, action: nil)
+    private let createButton = NSButton(title: "Configure Worktree…", target: nil, action: nil)
     private let contextQueue = DispatchQueue(label: "chatrun.context", qos: .userInitiated)
     private var projects: [String: Project] = [:]
     private var registryError: String?
     private var chosen: String?
     private var target: Target?
+    private var worktreePlan: Context.WorktreePlan?
     private var lastHeaders: Headers?
     private var pending: DispatchWorkItem?
     private var revision = 0
@@ -876,6 +877,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         revision += 1
         let token = revision
         target = nil
+        worktreePlan = nil
         historyHint = nil
         updateActions()
         chooseButton.isEnabled = false
@@ -905,22 +907,32 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             let registry = projects
             let selected = chosen
             let work = DispatchWorkItem { [weak self] in
-                let result = Result { try Context.resolve(headers, projects: registry, chosen: selected) }
+                let result = Result { () -> (Target, Context.WorktreePlan?) in
+                    do { return (try Context.resolve(headers, projects: registry, chosen: selected), nil) }
+                    catch {
+                        guard let entry, headers.branch != nil else { throw error }
+                        let plan = try Context.planWorktree(project: entry, headers: headers)
+                        return (plan.target, plan)
+                    }
+                }
                 let syntax = Result { try Context.validateScript(script) }
                 DispatchQueue.main.async {
                     guard let self, self.revision == token, !self.creating else { return }
                     switch result {
-                    case .success(let resolved):
+                    case .success(let (resolved, plan)):
                         let label = [headers.project, resolved.branch, resolved.path].compactMap { $0 }.joined(separator: "  ·  ")
                         switch syntax {
                         case .success:
                             self.target = resolved
+                            self.worktreePlan = plan
+                            self.createButton.isEnabled = plan != nil
                             if headers.project != nil { self.chooseButton.isEnabled = false }
                             let fingerprint = RunRecord.fingerprint(script: script, target: resolved)
                             if let previous = self.records.first(where: { !$0.status.active && $0.fingerprint == fingerprint }) {
                                 self.historyHint = self.lastRunDescription(previous)
                             }
-                            self.footer.stringValue = [Context.formatWarning(script), label].compactMap { $0 }.joined(separator: "  ·  ")
+                            self.footer.stringValue = [Context.formatWarning(script), plan.map { $0.summary + " on Run" }, label]
+                                .compactMap { $0 }.joined(separator: "  ·  ")
                         case .failure(let error):
                             self.footer.stringValue = label + "  ·  " + error.localizedDescription
                         }
@@ -928,7 +940,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     case .failure(let error):
                         self.footer.stringValue = [Context.formatWarning(script), error.localizedDescription].compactMap { $0 }.joined(separator: "  ·  ")
                         self.footer.toolTip = self.footer.stringValue
-                        self.createButton.isEnabled = entry?.common != nil && headers.branch != nil
+                        if case .success = syntax {
+                            self.createButton.isEnabled = entry?.common != nil && headers.branch != nil
+                        } else if case .failure(let syntaxError) = syntax {
+                            self.footer.stringValue += "  ·  " + syntaxError.localizedDescription
+                        }
                     }
                     self.updateActions()
                 }
@@ -1003,9 +1019,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
               let name = headers.project, let branch = headers.branch,
               let entry = projects[Context.alias(name)], let window = workspace else { return }
         let panel = NSSavePanel()
-        panel.title = "New Git Worktree"
+        panel.title = "Plan Git Worktree"
         panel.prompt = "Choose Path"
-        panel.canCreateDirectories = true
+        panel.canCreateDirectories = false
         let root = URL(fileURLWithPath: entry.root)
         if let wanted = headers.worktree, wanted.hasPrefix("/") || wanted.hasPrefix("~/") {
             let url = URL(fileURLWithPath: (wanted as NSString).expandingTildeInPath)
@@ -1016,79 +1032,73 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             panel.nameFieldStringValue = headers.worktree ?? root.lastPathComponent + "-" + branch.replacingOccurrences(of: "/", with: "-")
         }
         let token = revision
+        let script = input.editor.string
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let path = panel.url?.path, self.revision == token else { return }
             self.setBusy(true)
             self.contextQueue.async {
-                let remotes = Result { try Context.branchOptions(project: entry, branch: branch) }
+                let result = Result { () -> (Context.BranchOptions, [String]) in
+                    try Context.validateScript(script)
+                    return (try Context.branchOptions(project: entry, branch: branch),
+                            try Context.configuredRemotes(project: entry))
+                }
                 DispatchQueue.main.async {
-                    switch remotes {
+                    switch result {
                     case .failure(let error): self.setBusy(false); self.refreshContext(); self.presentError(error)
-                    case .success(let options):
+                    case .success(let (options, remotes)):
                         let alert = NSAlert()
-                        alert.messageText = "Create Git worktree?"
-                        alert.informativeText = "Project: \(name)\nBranch: \(branch)\nPath: \(path)\n\nThis changes Git state but does not run the clipboard script."
+                        alert.messageText = "Prepare worktree on Run?"
+                        alert.informativeText = "Project: \(name)\nBranch: \(branch)\nPath: \(path)\n\nNothing is created until you press Run."
                         let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
-                        // Keep display names separate from the exact Git refs.
-                        func addChoice(_ title: String, value: String) {
+                        var sources: [Context.WorktreePlan.Source] = []
+                        func addChoice(_ title: String, source: Context.WorktreePlan.Source) {
+                            sources.append(source)
                             picker.addItem(withTitle: title)
-                            picker.lastItem?.representedObject = value
                         }
-                        if !options.localExists {
-                            if !options.remotes.isEmpty {
-                                for remote in options.remotes {
-                                    addChoice("\(remote)/\(branch)", value: remote)
-                                }
-                                if let origin = options.remotes.firstIndex(of: "origin") { picker.selectItem(at: origin) }
-                                alert.informativeText += "\nCreate a local tracking branch from the selected fetched remote."
-                            } else {
-                                guard !options.bases.isEmpty else {
-                                    self.setBusy(false); self.refreshContext()
-                                    self.presentError(ContextError("No base branch is available. Fetch or create a base branch first."))
-                                    return
-                                }
-                                picker.addItem(withTitle: "Choose base branch…")
-                                let preferred = ["refs/heads/main", "refs/remotes/origin/main",
-                                                 "refs/heads/master", "refs/remotes/origin/master"]
-                                let primary = preferred.first(where: { options.bases.contains($0) })
-                                if let primary {
-                                    let prefix = primary.hasPrefix("refs/heads/") ? "refs/heads/" : "refs/remotes/"
-                                    addChoice(String(primary.dropFirst(prefix.count)) + "  ·  Default", value: primary)
-                                }
-                                for (title, prefix) in [("Local branches", "refs/heads/"), ("Remote branches", "refs/remotes/")] {
-                                    let refs = options.bases.filter { $0 != primary && $0.hasPrefix(prefix) }
-                                    if !refs.isEmpty {
-                                        picker.menu?.addItem(.separator())
-                                        picker.menu?.addItem(.sectionHeader(title: title))
-                                        for ref in refs {
-                                            addChoice(String(ref.dropFirst(prefix.count)), value: ref)
-                                        }
-                                    }
-                                }
-                                picker.selectItem(at: primary == nil ? 0 : 1)
-                                alert.informativeText += "\nCreate a new local branch. If it already exists on GitHub, cancel and fetch first."
+                        if options.localExists {
+                            addChoice("Existing local branch", source: .local)
+                        } else if !options.remotes.isEmpty {
+                            for remote in options.remotes {
+                                addChoice("Track \(remote)/\(branch)", source: .tracking(remote))
                             }
-                            alert.accessoryView = picker
+                        } else {
+                            for remote in remotes {
+                                addChoice("Fetch \(remote)/\(branch)", source: .fetch(remote))
+                            }
+                            for ref in options.bases {
+                                addChoice("NEW branch from \(ref)", source: .base(ref))
+                            }
                         }
-                        alert.addButton(withTitle: "Create")
+                        guard !sources.isEmpty else {
+                            self.setBusy(false); self.refreshContext()
+                            self.presentError(ContextError("No remote or base branch is available."))
+                            return
+                        }
+                        alert.accessoryView = picker
+                        alert.addButton(withTitle: "Use Plan")
                         alert.addButton(withTitle: "Cancel")
                         alert.beginSheetModal(for: window) { response in
-                            guard response == .alertFirstButtonReturn else { self.setBusy(false); self.refreshContext(); return }
-                            let choice = picker.selectedItem?.representedObject as? String
-                            let remote = options.remotes.isEmpty ? nil : choice
-                            let needsBase = !options.localExists && options.remotes.isEmpty
-                            guard options.localExists || choice != nil else {
-                                self.setBusy(false); self.refreshContext()
-                                self.presentError(ContextError("Choose the base branch explicitly."))
-                                return
+                            guard response == .alertFirstButtonReturn,
+                                  sources.indices.contains(picker.indexOfSelectedItem) else {
+                                self.setBusy(false); self.refreshContext(); return
                             }
-                            let base = needsBase ? choice : nil
+                            let source = sources[picker.indexOfSelectedItem]
                             self.contextQueue.async {
-                                let result = Result { try Context.createWorktree(project: entry, headers: headers, destination: path, remote: remote, baseRef: base) }
+                                let result = Result { try Context.planWorktree(project: entry, headers: headers,
+                                                                                destination: path, source: source) }
                                 DispatchQueue.main.async {
                                     self.setBusy(false)
-                                    self.refreshContext()
-                                    if case .failure(let error) = result { self.presentError(error) }
+                                    switch result {
+                                    case .failure(let error): self.refreshContext(); self.presentError(error)
+                                    case .success(let plan):
+                                        self.target = plan.target
+                                        self.worktreePlan = plan
+                                        self.createButton.isEnabled = true
+                                        self.chooseButton.isEnabled = false
+                                        self.footer.stringValue = plan.summary + " on Run  ·  " + plan.target.path
+                                        self.footer.toolTip = self.footer.stringValue
+                                        self.updateActions()
+                                    }
                                 }
                             }
                         }
@@ -1377,6 +1387,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         guard canRun, let runner, let expected = target, let window = workspace,
               window.attachedSheet == nil else { return }
         let script = input.editor.string
+        let preparation = worktreePlan
         if let warning = Context.formatWarning(script) {
             let token = revision
             let alert = NSAlert()
@@ -1386,15 +1397,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             alert.addButton(withTitle: "Cancel")
             alert.beginSheetModal(for: window) { [weak self] response in
                 guard let self, response == .alertFirstButtonReturn, self.revision == token,
-                      self.canRun, self.target == expected, self.input.editor.string == script else { return }
-                self.beginRun(runner, script: script, expected: expected)
+                      self.canRun, self.target == expected, self.worktreePlan == preparation,
+                      self.input.editor.string == script else { return }
+                self.beginRun(runner, script: script, expected: expected, preparation: preparation)
             }
         } else {
-            beginRun(runner, script: script, expected: expected)
+            beginRun(runner, script: script, expected: expected, preparation: preparation)
         }
     }
 
-    private func beginRun(_ runner: ShellRunner, script: String, expected: Target) {
+    private func beginRun(_ runner: ShellRunner, script: String, expected: Target, preparation: Context.WorktreePlan?) {
         pending?.cancel()
         revision += 1
         clearResult()
@@ -1404,10 +1416,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         input.editor.isEditable = false
         chooseButton.isEnabled = false
         createButton.isEnabled = false
-        footer.stringValue = [lastHeaders?.project, expected.branch, expected.path].compactMap { $0 }.joined(separator: "  ·  ")
+        footer.stringValue = [preparation == nil ? nil : "Preparing workspace", lastHeaders?.project, expected.branch, expected.path].compactMap { $0 }.joined(separator: "  ·  ")
         updateActions()
         updateElapsedTimer()
-        runner.start(script: script, expected: expected, projects: projects, chosen: chosen)
+        runner.start(script: script, expected: expected, projects: projects, chosen: chosen, preparation: preparation)
     }
 
     @objc private func stopCommand(_ sender: Any?) {
@@ -1565,7 +1577,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if running {
             let elapsed = Date().timeIntervalSince(activeRecord?.startedAt ?? launchTime ?? Date())
             let state = activeRecord?.status == .cancelling ? "Stopping" :
-                (activeRecord?.status == .running ? "Running" : "Starting")
+                (activeRecord?.status == .running ? "Running" : (worktreePlan == nil ? "Starting" : "Preparing workspace"))
             statusLabel.stringValue = state + " · " + durationLabel(elapsed)
             color = .controlAccentColor
             symbol = "clock"
@@ -1792,6 +1804,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         self.chosen = nil
                         self.lastHeaders = nil
                         self.target = nil
+                        self.worktreePlan = nil
                         self.chooseButton.isEnabled = false
                         self.createButton.isEnabled = false
                         self.footer.stringValue = "Capture a shell snippet to begin."

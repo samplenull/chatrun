@@ -57,6 +57,49 @@ final class ShellRunnerTests: XCTestCase {
         return result
     }
 
+    func testRunPreparesWorktreeBeforeShellAndLogsPreparation() throws {
+        let repo = root.appendingPathComponent("repo")
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: false)
+        func git(_ args: [String]) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            process.arguments = ["-C", repo.path] + args
+            process.environment = Context.cleanEnvironment
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0)
+        }
+        try git(["init", "-b", "main"])
+        try git(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "Initial"])
+        try git(["branch", "feature"])
+        let project = try Context.register(name: "Demo", selected: repo.path)
+        let script = "# Project: Demo\n# Branch: feature\npwd\nprintf 'prepared shell ran\\n'"
+        let headers = try Headers.parse(script)
+        let plan = try Context.planWorktree(project: project, headers: headers)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plan.target.path))
+        let finished = expectation(description: "Prepared run completed")
+        let observations = Observations()
+        let runner = ShellRunner(store: store) { event in
+            observations.append(event)
+            switch event {
+            case .update(let record, _, _) where !record.status.active: finished.fulfill()
+            case .rejected: finished.fulfill()
+            default: break
+            }
+        }
+        runner.start(script: script, expected: plan.target, projects: ["demo": project], chosen: nil, preparation: plan)
+        wait(for: [finished], timeout: 20)
+        let record = try XCTUnwrap(observations.updates.last?.0)
+        XCTAssertEqual(record.status, .succeeded, record.error ?? "")
+        XCTAssertEqual(record.target, plan.target)
+        let raw = OutputText.plain(try store.rawOutput(record.id))
+        XCTAssertTrue(raw.contains("Preparing workspace:"))
+        XCTAssertTrue(raw.contains("Workspace ready:"))
+        XCTAssertTrue(raw.contains(plan.target.path + "\nprepared shell ran"))
+    }
+
     func testLoginShellPreservesMultilineCwdStderrAndExitCode() throws {
         let script = """
         value='hello world'

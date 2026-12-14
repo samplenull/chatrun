@@ -72,6 +72,50 @@ final class ContextTests: XCTestCase {
         XCTAssertThrowsError(try Context.createWorktree(project: project, headers: headers, destination: desired.path))
     }
 
+    func testAutomaticWorktreePlanIsReadOnlyAndRejectsChangedDestination() throws {
+        try git(["branch", "next"])
+        let project = try Context.register(name: "Demo", selected: primary.path)
+        let headers = try Headers.parse("# Project: Demo\n# Worktree: next tree\n# Branch: next")
+        let plan = try Context.planWorktree(project: project, headers: headers)
+        XCTAssertEqual(plan.source, .local)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plan.target.path))
+        XCTAssertFalse(try Context.worktrees(project.root).contains { $0.branch == "next" })
+        XCTAssertThrowsError(try Context.prepareWorktree(plan, project: project, headers: headers, cancelled: { true }))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plan.target.path))
+
+        try FileManager.default.createDirectory(atPath: plan.target.path, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try Context.prepareWorktree(plan, project: project, headers: headers))
+        try FileManager.default.removeItem(atPath: plan.target.path)
+        XCTAssertEqual(try Context.prepareWorktree(plan, project: project, headers: headers), plan.target)
+        XCTAssertEqual(try Context.resolve(headers, projects: ["demo": project], chosen: nil), plan.target)
+        XCTAssertThrowsError(try Context.planWorktree(project: project, headers: headers))
+    }
+
+    func testFetchPlanNeverGuessesBaseAndCanFetchNewRemoteBranch() throws {
+        let origin = root.appendingPathComponent("origin")
+        try FileManager.default.createDirectory(at: origin, withIntermediateDirectories: false)
+        try git(["init", "--bare"], in: origin)
+        try git(["remote", "add", "origin", origin.path])
+        try git(["push", "origin", "main:refs/heads/remote-feature"])
+        // Delete the locally cached ref so the plan must fetch on Run.
+        try git(["update-ref", "-d", "refs/remotes/origin/remote-feature"])
+        let project = try Context.register(name: "Demo", selected: primary.path)
+        let headers = try Headers.parse("# Project: Demo\n# Branch: remote-feature")
+        let plan = try Context.planWorktree(project: project, headers: headers)
+        XCTAssertEqual(plan.source, .fetch("origin"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plan.target.path))
+        XCTAssertTrue(try Context.availableTrackingRemotes(project: project, branch: "remote-feature").isEmpty)
+        XCTAssertEqual(try Context.prepareWorktree(plan, project: project, headers: headers), plan.target)
+
+        let missing = try Headers.parse("# Project: Demo\n# Branch: absent")
+        let missingPlan = try Context.planWorktree(project: project, headers: missing)
+        XCTAssertThrowsError(try Context.prepareWorktree(missingPlan, project: project, headers: missing))
+        XCTAssertFalse(try Context.branchOptions(project: project, branch: "absent").localExists)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missingPlan.target.path))
+        try git(["remote", "add", "other", origin.path])
+        XCTAssertThrowsError(try Context.planWorktree(project: project, headers: missing))
+    }
+
     func testSyntaxCheckDoesNotExecuteAndAcceptsHeredoc() throws {
         let sentinel = root.appendingPathComponent("must-not-exist")
         try Context.validateScript("touch '" + sentinel.path + "'")
