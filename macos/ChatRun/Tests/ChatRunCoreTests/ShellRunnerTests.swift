@@ -98,6 +98,30 @@ final class ShellRunnerTests: XCTestCase {
         XCTAssertTrue(raw.contains("Preparing workspace:"))
         XCTAssertTrue(raw.contains("Workspace ready:"))
         XCTAssertTrue(raw.contains(plan.target.path + "\nprepared shell ran"))
+
+        // A failed preparation must record the failure without launching the script.
+        try git(["remote", "add", "origin", root.appendingPathComponent("missing-remote").path])
+        let failedScript = "# Project: Demo\n# Branch: missing\nprintf 'must not launch\\n'"
+        let failedPlan = try Context.planWorktree(project: project, headers: Headers.parse(failedScript))
+        let failed = expectation(description: "Preparation failure recorded")
+        let failedObservations = Observations()
+        let failedRunner = ShellRunner(store: store) { event in
+            failedObservations.append(event)
+            switch event {
+            case .update(let record, _, _) where !record.status.active: failed.fulfill()
+            case .rejected: failed.fulfill()
+            default: break
+            }
+        }
+        failedRunner.start(script: failedScript, expected: failedPlan.target, projects: ["demo": project],
+                           chosen: nil, preparation: failedPlan)
+        wait(for: [failed], timeout: 20)
+        let failedRecord = try XCTUnwrap(failedObservations.updates.last?.0)
+        XCTAssertEqual(failedRecord.status, .failed)
+        XCTAssertNil(failedRecord.exitCode)
+        XCTAssertTrue(failedRecord.error?.contains("Git fetch failed") == true)
+        XCTAssertFalse(OutputText.plain(try store.rawOutput(failedRecord.id)).contains("must not launch"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: failedPlan.target.path))
     }
 
     func testLoginShellPreservesMultilineCwdStderrAndExitCode() throws {

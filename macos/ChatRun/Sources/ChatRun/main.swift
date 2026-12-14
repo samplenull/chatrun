@@ -335,6 +335,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var runStoreError: String?
     private var records: [RunRecord] = []
     private var running = false
+    private var stopRequested = false
     private var activeRecord: RunRecord?
     private var currentRecord: RunRecord?
     private var currentData = Data()
@@ -1048,7 +1049,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     case .success(let (options, remotes)):
                         let alert = NSAlert()
                         alert.messageText = "Prepare worktree on Run?"
-                        alert.informativeText = "Project: \(name)\nBranch: \(branch)\nPath: \(path)\n\nNothing is created until you press Run."
+                        alert.informativeText = "Project: \(name)\nBranch: \(branch)\nPath: \(path)\n\nNothing is created until you press Run. Choose NEW branch only when intentionally starting from a base ref."
                         let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
                         var sources: [Context.WorktreePlan.Source] = []
                         func addChoice(_ title: String, source: Context.WorktreePlan.Source) {
@@ -1362,7 +1363,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         outputMode.isEnabled = canCopy
         outputMode.setEnabled(canCopy && offersCompact, forSegment: 1)
         stopButton.isHidden = !running
-        stopButton.isEnabled = running && activeRecord?.status != .cancelling
+        stopButton.isEnabled = running && !stopRequested && activeRecord?.status != .cancelling
         captureButton.isHidden = running
         captureButton.isEnabled = !running && !creating && !rawCopyInProgress
         moreButton.isHidden = running
@@ -1412,6 +1413,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         clearResult()
         output.resetTailFollow()
         running = true
+        stopRequested = false
         launchTime = Date()
         input.editor.isEditable = false
         chooseButton.isEnabled = false
@@ -1423,7 +1425,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func stopCommand(_ sender: Any?) {
-        guard running else { return }
+        guard running, !stopRequested else { return }
+        stopRequested = true
         stopButton.isEnabled = false
         statusLabel.stringValue = "Stopping…"
         runner?.stop()
@@ -1576,7 +1579,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let symbol: String
         if running {
             let elapsed = Date().timeIntervalSince(activeRecord?.startedAt ?? launchTime ?? Date())
-            let state = activeRecord?.status == .cancelling ? "Stopping" :
+            let state = stopRequested || activeRecord?.status == .cancelling ? "Stopping" :
                 (activeRecord?.status == .running ? "Running" : (worktreePlan == nil ? "Starting" : "Preparing workspace"))
             statusLabel.stringValue = state + " · " + durationLabel(elapsed)
             color = .controlAccentColor

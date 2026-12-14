@@ -32,9 +32,9 @@ public enum OutputHighlight {
     ]
     // Shared semantic anchors: Compact retains evidence, while the editor colors it.
     private static let milestones = [
-        Rule(#"(?i)^\s*(\*\* [A-Z ]+SUCCEEDED \*\*|App installed:|[✔✓] Test run\b.*\bpassed\b|All (?:checks|tests) (?:complete|passed)\b|Executed \d+ tests?, with 0 failures\b|(?:Tests?:\s*)?\d+ passed\b|OK$)"#, .success, 1),
+        Rule(#"(?i)^\s*(\*\* [A-Z ]+SUCCEEDED \*\*|App installed:|Workspace ready:|[✔✓] Test run\b.*\bpassed\b|All (?:checks|tests) (?:complete|passed)\b|Executed \d+ tests?, with 0 failures\b|(?:Tests?:\s*)?\d+ passed\b|OK$)"#, .success, 1),
         Rule(#"(?i)^\s*((?:Application|Widget): expires\b|Ran \d+ tests?\b|(?:Version|Signing|Git):|Test session results\b|Tests?:)"#, .detail, 1),
-        Rule(#"(?i)^\s*((?:Installing|Launching|Downloading|Uploading)\b.*)"#, .progress, 1)
+        Rule(#"(?i)^\s*((?:Installing|Launching|Downloading|Uploading)\b.*|(?:Preparing workspace|Fetching branch|Creating worktree):)"#, .progress, 1)
     ]
 
     // Extra diagnostic anchors used by both views; avoid bare words in filenames.

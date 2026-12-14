@@ -41,10 +41,7 @@ including attempts by its own installer.
 - Register a project alias once by choosing its checkout root. Git discovery
   selects worktrees by exact branch/path and common-directory identity.
   Headerless captures require an explicit folder every time.
-- Create Worktree supports an existing local branch, a fetched tracking branch
-  or a new branch from an explicitly selected local/remote ref. The destination
-  must match the header. No automatic fetch or clipboard execution occurs.
-  Git may invoke its normal repository hooks during worktree creation.
+- Missing worktrees are planned during preflight and created only on Run. Local branches and unambiguous remote branches are resolved automatically; Configure Worktree permits an explicit path, remote or base. No default base is guessed. Git may invoke normal repository hooks during creation. Preparation is logged, and a failed preparation blocks the shell. Stop cancels at the next safe Git operation boundary.
 - Import Alfred Projects explicitly reads a selected state.json and merges
   only validated, previously unknown aliases. Existing aliases and the
   source file remain unchanged. No drafts, active commands or run history

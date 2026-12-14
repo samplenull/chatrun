@@ -42,7 +42,7 @@ Output highlights Git references and changes, build progress, test results and d
 
 Right-click the menu bar icon and choose **Typography** to configure the shared Input and Output font family, style, size, line height, character spacing and ligatures. The optional Victor Mono preset uses an installed SemiBold face, 18 pt and 115% line height; system monospaced remains the default. Dev and Stable keep independent preferences.
 
-The worktree creation dialog groups local and fetched remote branches and prefers main for a new branch. Fetch first when the requested branch already exists on a remote.
+If the requested branch has no worktree, ChatRun previews a preparation plan and creates the worktree only on Run. It uses an existing local branch, an unambiguous cached tracking ref, or fetches the named branch from the sole configured remote. Configure Worktree allows an explicit path, remote or new branch base when needed. No branch is silently created from main. A failed preparation blocks the script; preparation messages are included in the run log.
 
 ### Compact reports
 
