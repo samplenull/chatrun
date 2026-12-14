@@ -704,6 +704,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             item.canCollapse = false
             split.addSplitViewItem(item)
         }
+        // Load the pane hierarchies before configuring their arranged subviews.
+        _ = input.view
+        _ = output.view
         configureExecutionControls()
         input.leadingGroup.addArrangedSubview(captureButton)
         input.leadingGroup.setCustomSpacing(12, after: input.headingGroup)
@@ -838,7 +841,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
-        updatePasteAvailability()
         if completionFocus && copyButton.isEnabled { focusCopyAction() }
         else if !running { window.makeFirstResponder(input.editor) }
         renderCurrentOutput()
@@ -846,9 +848,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func updatePasteAvailability() {
-        let available = !running && !creating && !rawCopyInProgress
         captureButton.isHidden = running
-        captureButton.isEnabled = available && NSPasteboard.general.availableType(from: [.string]) != nil
+        captureButton.isEnabled = !running && !creating && !rawCopyInProgress
     }
 
     @objc private func capture(_ sender: Any?) {
@@ -860,7 +861,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if (sender as? NSButton) === captureButton,
             snapshot?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false
         {
-            updatePasteAvailability()
             NSSound.beep()
             return
         }
@@ -1912,7 +1912,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     if !pasteboard.setString(text, forType: .string) {
                         self.presentError(ContextError("Cannot copy raw output."))
                     }
-                    self.updatePasteAvailability()
                 case .failure(let error): self.presentError(error)
                 }
             }
@@ -1938,10 +1937,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { dismiss(); return false }
-
-    func windowDidBecomeKey(_ notification: Notification) {
-        updatePasteAvailability()
-    }
 
     func windowDidResignKey(_ notification: Notification) { hideAfterFocusLoss() }
 

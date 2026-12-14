@@ -34,9 +34,8 @@ including attempts by its own installer.
   Option–Command–R. Three selectable shortcuts are available from the menu.
   Registration conflicts are reported. Capture reads the clipboard but never
   executes it. The Paste action in the Input header replaces the draft with
-  clipboard text for review; it is disabled when no text type is available.
-  Clipboard availability is refreshed on workspace focus and action updates,
-  without a polling timer. Show Workspace resumes the current in-memory task. Click the
+  clipboard text for review. The workspace does not inspect the clipboard
+  before an explicit capture; an empty Paste leaves the existing draft intact. Show Workspace resumes the current in-memory task. Click the
   menu bar icon to show the workspace; right-click or Control-click for its menu.
 - The floating workspace hides when it loses key focus, except during its own
   sheets/context mutation. Escape or closing the window hides it without
