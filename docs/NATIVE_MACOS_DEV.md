@@ -76,6 +76,12 @@ including attempts by its own installer.
   menu without consuming editor width. Context and the last-run hint are
   separated in the footer. No continuous timer/spinner while hidden or idle.
 
+## Background completion
+
+The status item changes its template glyph on the transition into or out of a run, including workspace preparation, without starting a timer or animation. The opt-in Completion Notifications menu item requests local notification authorization. Only terminal success, failure or interruption after at least 10 seconds while the workspace is inactive can produce a notification; cancellation is silent. No script, path or output is sent to Notification Center. Notification clicks reopen the current workspace. macOS notification settings and Focus may suppress delivery.
+
+Acceptance: enable the menu option in Dev, allow notifications, run `sleep 12` and switch to another app; repeat with `sleep 12; exit 7`. Check distinct titles, exit and duration, click-to-reopen, no notification when focused, under 10 seconds, cancelled or disabled, and no persistent menu bar animation. Verify Dev and Stable settings are independent.
+
 ## Compact reports
 
 The output header shows Output until a compact report is ready. After

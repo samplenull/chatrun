@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import ChatRunCore
+import UserNotifications
 
 private enum Shortcut: Int, CaseIterable {
     case optionCommandR, controlOptionCommandR, controlOptionCommandSpace
@@ -304,7 +305,7 @@ private enum Appearance: Int, CaseIterable {
     }
 }
 
-private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate {
+private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate, UNUserNotificationCenterDelegate {
     private let hotKey = HotKey()
     private var shortcut: Shortcut?
     private var statusItem: NSStatusItem!
@@ -338,7 +339,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var runner: ShellRunner?
     private var runStoreError: String?
     private var records: [RunRecord] = []
-    private var running = false
+    private var running = false {
+        didSet { if oldValue != running { updateMenuBarRunState() } }
+    }
+    private var notificationCenter: UNUserNotificationCenter?
+    private var requestingNotificationPermission = false
+    private var completionNotificationsEnabled: Bool {
+        UserDefaults.standard.bool(forKey: "completionNotifications")
+    }
     private var stopRequested = false
     private var activeRecord: RunRecord?
     private var currentRecord: RunRecord?
@@ -411,9 +419,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             }
         }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.image = StatusGlyph.image(dev: isDev)
-        statusItem.button?.toolTip = appTitle + " · Click to show workspace; right-click for menu"
-        statusItem.button?.setAccessibilityLabel(appTitle)
+        updateMenuBarRunState()
+        // UserNotifications requires a bundled application; keep swift run usable.
+        if Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil {
+            let center = UNUserNotificationCenter.current()
+            center.delegate = self
+            notificationCenter = center
+        }
         statusItem.button?.target = self
         statusItem.button?.action = #selector(statusItemClicked(_:))
         _ = statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -466,6 +478,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         menu.addItem(item("Capture Clipboard", #selector(capture(_:))))
         menu.addItem(item("Show Workspace", #selector(resume(_:))))
+        let notifications = item("Completion Notifications", #selector(toggleCompletionNotifications(_:)))
+        notifications.state = completionNotificationsEnabled ? .on : .off
+        notifications.isEnabled = notificationCenter != nil && !requestingNotificationPermission
+        notifications.toolTip = "Notify for runs lasting at least 10 seconds when the workspace is inactive."
+        menu.addItem(notifications)
         if !projects.isEmpty {
             #if !BASELINE_WORKSPACE
             menu.addItem(.separator())
@@ -592,6 +609,79 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         menu.addItem(item("About \(appTitle)", #selector(showAbout(_:))))
         menu.addItem(item("Quit \(appTitle)", #selector(quit(_:)), key: "q"))
         statusMenu = menu
+    }
+
+    private func updateMenuBarRunState() {
+        guard let button = statusItem?.button else { return }
+        button.image = StatusGlyph.image(dev: isDev, running: running)
+        let title = appTitle + (running ? " · Running" : "")
+        button.toolTip = title + " · Click to show workspace; right-click for menu"
+        button.setAccessibilityLabel(title)
+    }
+
+    @objc private func toggleCompletionNotifications(_ sender: NSMenuItem) {
+        guard let center = notificationCenter, !requestingNotificationPermission else { return }
+        if completionNotificationsEnabled {
+            UserDefaults.standard.set(false, forKey: "completionNotifications")
+            rebuildMenu()
+            return
+        }
+        requestingNotificationPermission = true
+        center.requestAuthorization(options: [.alert, .sound]) { [weak self] granted, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.requestingNotificationPermission = false
+                UserDefaults.standard.set(granted, forKey: "completionNotifications")
+                self.rebuildMenu()
+                if !granted {
+                    self.showWorkspace()
+                    self.presentError(ContextError(error?.localizedDescription ??
+                        "Notifications are not allowed. Enable \(self.appTitle) in System Settings → Notifications, then try again."))
+                }
+            }
+        }
+    }
+
+    private var workspaceIsActive: Bool {
+        NSApp.isActive && workspace?.isVisible == true &&
+            (workspace?.isKeyWindow == true || workspace?.attachedSheet?.isKeyWindow == true)
+    }
+
+    private func notifyCompletion(status: RunRecord.Status, duration: TimeInterval?,
+                                  exitCode: Int32?, id: UUID) {
+        guard let center = notificationCenter,
+              let notice = CompletionNotice.make(status: status, duration: duration, exitCode: exitCode,
+                  enabled: completionNotificationsEnabled, workspaceActive: workspaceIsActive)
+        else { return }
+        let content = UNMutableNotificationContent()
+        content.title = notice.title
+        content.body = notice.body
+        if status != .succeeded { content.sound = .default }
+        // Do not expose commands, paths, or output in Notification Center.
+        let request = UNNotificationRequest(identifier: id.uuidString, content: content, trigger: nil)
+        center.add(request) { error in
+            if let error { NSLog("ChatRun completion notification failed: %@", error.localizedDescription) }
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.completionNotificationsEnabled, !self.workspaceIsActive else {
+                completionHandler([]); return
+            }
+            completionHandler([.banner, .list, .sound])
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+                self?.showWorkspace()
+            }
+            completionHandler()
+        }
     }
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
@@ -1515,6 +1605,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private func handleRunEvent(_ event: ShellRunner.Event) {
         switch event {
         case .rejected(let reason):
+            guard running else { return }
+            notifyCompletion(status: .failed, duration: launchTime.map { Date().timeIntervalSince($0) },
+                             exitCode: nil, id: UUID())
             running = false
             activeRecord = nil
             launchTime = nil
@@ -1535,6 +1628,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 setFooter(project: record.project, target: record.target)
             }
             if !record.status.active {
+                notifyCompletion(status: record.status, duration: record.duration,
+                                 exitCode: record.exitCode, id: record.id)
                 running = false
                 activeRecord = nil
                 launchTime = nil
