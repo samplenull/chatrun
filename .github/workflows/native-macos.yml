@@ -1,7 +1,7 @@
 name: Native macOS
 on:
   push:
-    branches: [feat/native-macos]
+    branches: [main, feat/native-macos]
     paths:
       - 'macos/**'
       - 'scripts/build-app.sh'
@@ -36,3 +36,11 @@ jobs:
         run: |
           codesign --verify --strict build/ChatRunDev.app
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/ChatRunDev.app/Contents/Info.plist)" = com.samplenull.chatrun.dev
+      - name: Build signed Stable bundle (Release)
+        env:
+          SIGN_IDENTITY: '-'
+        run: bash scripts/build-app.sh --stable
+      - name: Verify Stable bundle
+        run: |
+          codesign --verify --strict build/ChatRun.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/ChatRun.app/Contents/Info.plist)" = com.samplenull.chatrun

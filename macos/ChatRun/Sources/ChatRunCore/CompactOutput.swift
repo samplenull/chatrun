@@ -247,13 +247,31 @@ private struct Excerpt {
     private var diagnostics = Sample()
     private var warnings = Sample()
     private var outcomes = Sample()
+    private var crashEvidence = Sample()
     private var following = 0
+    private var inCompilerCrash = false
     private var warningContext = 0
     private var outcomeContext = 0
     private var isExcerpt: Bool { bytes > 16 * 1024 }
 
     private static let contextNoise = try! NSRegularExpression(pattern:
         #"^\s*(?:$|cd\s+|builtin-(?!.*(?:error:|warning:))|/Applications/Xcode\.app/.*(?:/usr/bin/|/Developer/usr/bin/)|Swift(?:Compile|DriverJobDiscovery|ExplicitDependencyGeneratePcm|EmitModule)\b|PruneExplicitPrecompiledModules\b)"#)
+
+    // Compiler crashes are structured diagnostics, not ordinary context after
+    // an error marker. Preserve their anchors separately from verbose arguments.
+    private static let crashAnchor = try! NSRegularExpression(pattern:
+        #"(?i)^\s*(?:Please submit a bug report\b|Stack dump\b|(?:\d+\.\s*)?(?:Apple Swift version|Swift version|Compiling with effective version|While emitting IR SIL function|While (?:running|evaluating|compiling)|Running pass\b)|for expression at \[|Failed frontend command:|(?:LLVM ERROR|Assertion failed):)"#)
+    private static let crashFrame = try! NSRegularExpression(pattern: #"^\s*\d+\s+\S+\s+0x[0-9a-fA-F]+\b"#)
+
+    private mutating func collectCrashEvidence(_ row: Row) {
+        let range = NSRange(location: 0, length: row.text.utf16.count)
+        if Self.crashAnchor.firstMatch(in: row.text, range: range) != nil {
+            inCompilerCrash = true
+            crashEvidence.add(row)
+        } else if inCompilerCrash, Self.crashFrame.firstMatch(in: row.text, range: range) != nil {
+            crashEvidence.add(row)
+        }
+    }
 
     private func usefulContext(_ row: Row, diagnostic: Bool = false) -> Bool {
         if row.kind == .problem || row.kind == .warning || row.kind == .outcome { return true }
@@ -267,6 +285,7 @@ private struct Excerpt {
             if isExcerpt { folded.removeAll() }
             else { folded.append(row) }
         }
+        collectCrashEvidence(row)
         if head.count < 3 { head.append(row) }
         if row.kind == .problem {
             for previous in tail.suffix(5) where usefulContext(previous, diagnostic: true) { diagnostics.add(previous) }
@@ -301,7 +320,7 @@ private struct Excerpt {
         var rows = folded
         if isExcerpt {
             var selected = [Int: Row]()
-            for row in head + diagnostics.rows + warnings.rows + outcomes.rows + tail { selected[row.id] = row }
+            for row in head + diagnostics.rows + warnings.rows + outcomes.rows + crashEvidence.rows + tail { selected[row.id] = row }
             rows = selected.values.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.sorted { $0.id < $1.id }
         }
         var body = [String]()
