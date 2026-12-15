@@ -60,6 +60,35 @@ final class CompactOutputTests: XCTestCase {
         XCTAssertTrue(long.presentation(truncated: false).automatic)
     }
 
+    func testSwiftCompilerCrashRetainsCauseAndEarlyFrames() throws {
+        // Sanitized reproduction of the Release failure: two long frontend
+        // invocations, a verbose RangeText dump, then the actual IRGen frames.
+        let command = "/Applications/Xcode.app/Contents/Developer/usr/bin/swift-frontend " +
+            String(repeating: "-I /tmp/build/modules ", count: 240)
+        let anchors = [
+            "Please submit a bug report (https://swift.org/contributing/#reporting-bugs) and include the crash backtrace.",
+            "Stack dump:",
+            "1.\tApple Swift version 6.4.4 (swiftlang-6.4.4.3.6)",
+            "2.\tCompiling with effective version 5.10",
+            "3.\tWhile emitting IR SIL function \"refreshContext\".",
+            " for expression at [/tmp/main.swift:1148:41 - line:1198:13] RangeText=\"{ [weak self] in",
+            "Stack dump without symbol names (ensure you have llvm-symbolizer in your PATH):",
+            "0  swift-frontend 0x00000001084d7c74 llvm::sys::PrintStackTrace() + 56",
+            "4  swift-frontend 0x00000001027fd1d8 swift::irgen::SingleScalarTypeInfo::storeAsBytes() + 104",
+            "Failed frontend command:",
+            "error: Build failed"
+        ]
+        let sourceDump = (0..<50).map { "    let variable\($0) = value\($0 % 3)" }.joined(separator: "\n")
+        let frames = (5...21).map { "\($0) swift-frontend 0x00000001029d5718 swift::performIRGeneration() + \($0 * 13)" }.joined(separator: "\n")
+        let log = noisyBuild + anchors[0...1].joined(separator: "\n") + "\n0.\tProgram arguments: " + command + "\n" +
+            anchors[2...5].joined(separator: "\n") + "\n" + sourceDump + "\n" +
+            anchors[6...8].joined(separator: "\n") + "\n" + frames + "\n" +
+            anchors[9] + "\n" + command + "\n" + anchors[10]
+        let result = try compact(log)
+        for anchor in anchors { XCTAssertTrue(result.contains(anchor), anchor) }
+        XCTAssertLessThan(result.utf8.count, log.utf8.count)
+    }
+
     func testSuppliedLabelsAndEvidence() throws {
         struct Labels: Decodable {
             struct Fact: Decodable { let anyOfLineNumbers: [Int] }

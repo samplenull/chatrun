@@ -192,6 +192,41 @@ public enum Context {
         return target
     }
 
+    // A concrete result avoids generic throwing Result initializers inside
+    // nested dispatch closures (Swift 6.4 IRGen crash in an optimized build).
+    public enum Preview {
+        case resolved(Target, WorktreePlan?)
+        case failed(String)
+    }
+
+    public static func preview(_ headers: Headers, projects: [String: Project],
+                               chosen: String?, savedTarget: Target?) -> Preview {
+        do {
+            if let savedTarget {
+                return .resolved(try resolveSavedTarget(headers, projects: projects, target: savedTarget), nil)
+            }
+            do {
+                return .resolved(try resolve(headers, projects: projects, chosen: chosen), nil)
+            } catch {
+                guard let name = headers.project, let entry = projects[alias(name)],
+                      headers.branch != nil else { throw error }
+                let plan = try planWorktree(project: entry, headers: headers)
+                return .resolved(plan.target, plan)
+            }
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    public static func syntaxError(_ script: String) -> String? {
+        do {
+            try validateScript(script)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     /// Replay must never select another directory or branch or prepare a new worktree.
     public static func resolveSavedTarget(_ headers: Headers, projects: [String: Project], target: Target) throws -> Target {
         let resolved = try resolve(headers, projects: projects, chosen: target.path)

@@ -1146,59 +1146,49 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             let selected = chosen
             let savedTarget = replayTarget
             let work = DispatchWorkItem { [weak self] in
-                let result = Result { () -> (Target, Context.WorktreePlan?) in
-                    if let savedTarget {
-                        return (try Context.resolveSavedTarget(headers, projects: registry, target: savedTarget), nil)
-                    }
-                    do { return (try Context.resolve(headers, projects: registry, chosen: selected), nil) }
-                    catch {
-                        guard let entry, headers.branch != nil else { throw error }
-                        let plan = try Context.planWorktree(project: entry, headers: headers)
-                        return (plan.target, plan)
-                    }
-                }
-                let syntax = Result { try Context.validateScript(script) }
+                let resolution = Context.preview(headers, projects: registry, chosen: selected, savedTarget: savedTarget)
+                let syntaxError = Context.syntaxError(script)
+                let canPrepare = savedTarget == nil && entry?.common != nil && headers.branch != nil
                 DispatchQueue.main.async {
                     guard let self, self.revision == token, !self.creating else { return }
-                    switch result {
-                    case .success(let (resolved, plan)):
-                        switch syntax {
-                        case .success:
-                            self.target = resolved
-                            self.worktreePlan = plan
-                            self.createButton.isEnabled = plan != nil
-                            if headers.project != nil { self.chooseButton.isEnabled = false }
-                            let fingerprint = RunRecord.fingerprint(script: script, target: resolved)
-                            if let previous = self.records.first(where: { !$0.status.active && $0.fingerprint == fingerprint }) {
-                                self.historyHint = self.lastRunDescription(previous)
-                            }
-                            let warning = Context.formatWarning(script)
-                            if let plan {
-                                self.setPlannedFooter(project: headers.project, plan: plan, warning: warning)
-                            } else {
-                                self.setFooter(project: headers.project, target: resolved, message: warning,
-                                               color: warning == nil ? .secondaryLabelColor : .systemOrange)
-                            }
-                        case .failure(let error):
-                            self.setFooter(project: headers.project, target: resolved,
-                                           message: error.localizedDescription, color: .systemRed)
-                        }
-                    case .failure(let error):
-                        var messages = [Context.formatWarning(script), error.localizedDescription].compactMap { $0 }
-                        if case .success = syntax {
-                            self.createButton.isEnabled = savedTarget == nil && entry?.common != nil && headers.branch != nil
-                        } else if case .failure(let syntaxError) = syntax {
-                            messages.append(syntaxError.localizedDescription)
-                        }
-                        self.setFooter(project: headers.project, message: messages.joined(separator: "  ·  "),
-                                       color: .systemOrange)
-                    }
-                    self.updateActions()
+                    self.applyContextPreview(resolution, syntaxError: syntaxError, canPrepare: canPrepare,
+                                             headers: headers, script: script)
                 }
             }
             pending = work
             contextQueue.asyncAfter(deadline: .now() + 0.18, execute: work)
         } catch { setFooter(message: error.localizedDescription, color: .systemRed) }
+    }
+
+    private func applyContextPreview(_ resolution: Context.Preview, syntaxError: String?,
+                                     canPrepare: Bool, headers: Headers, script: String) {
+        switch resolution {
+        case .resolved(let resolved, let plan):
+            if let syntaxError {
+                setFooter(project: headers.project, target: resolved, message: syntaxError, color: .systemRed)
+            } else {
+                target = resolved
+                worktreePlan = plan
+                createButton.isEnabled = plan != nil
+                if headers.project != nil { chooseButton.isEnabled = false }
+                let fingerprint = RunRecord.fingerprint(script: script, target: resolved)
+                if let previous = records.first(where: { !$0.status.active && $0.fingerprint == fingerprint }) {
+                    historyHint = lastRunDescription(previous)
+                }
+                let warning = Context.formatWarning(script)
+                if let plan {
+                    setPlannedFooter(project: headers.project, plan: plan, warning: warning)
+                } else {
+                    setFooter(project: headers.project, target: resolved, message: warning,
+                              color: warning == nil ? .secondaryLabelColor : .systemOrange)
+                }
+            }
+        case .failed(let message):
+            let messages = [Context.formatWarning(script), message, syntaxError].compactMap { $0 }
+            createButton.isEnabled = syntaxError == nil && canPrepare
+            setFooter(project: headers.project, message: messages.joined(separator: "  ·  "), color: .systemOrange)
+        }
+        updateActions()
     }
 
     // Temporary attributes leave the literal script, selection and undo history intact.

@@ -95,6 +95,28 @@ final class ContextTests: XCTestCase {
         XCTAssertThrowsError(try Context.resolveSavedTarget(plain, projects: registry, target: saved))
     }
 
+    func testContextPreviewDoesNotPrepareReplacementForSavedTarget() throws {
+        let project = try Context.register(name: "Demo", selected: primary.path)
+        let registry = ["demo": project]
+        let headers = try Headers.parse("# Project: Demo\n# Branch: feature")
+        let saved = try Context.resolve(headers, projects: registry, chosen: nil)
+        guard case .resolved(let target, let plan) = Context.preview(headers, projects: registry, chosen: nil, savedTarget: saved) else {
+            return XCTFail("Expected saved target")
+        }
+        XCTAssertEqual(target, saved)
+        XCTAssertNil(plan)
+        try git(["switch", "-c", "changed"], in: linked)
+        guard case .failed = Context.preview(headers, projects: registry, chosen: nil, savedTarget: saved) else {
+            return XCTFail("Saved replay must not prepare a replacement")
+        }
+        guard case .resolved(_, let replacement) = Context.preview(headers, projects: registry, chosen: nil, savedTarget: nil) else {
+            return XCTFail("Normal preview should offer preparation")
+        }
+        XCTAssertNotNil(replacement)
+        XCTAssertNil(Context.syntaxError("pwd"))
+        XCTAssertNotNil(Context.syntaxError("if true; then"))
+    }
+
     func testCreateWorktreeIsExplicitAndMatchesHeaders() throws {
         try git(["branch", "next"])
         let project = try Context.register(name: "Demo", selected: primary.path)
