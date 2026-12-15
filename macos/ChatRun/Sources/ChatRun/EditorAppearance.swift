@@ -38,7 +38,7 @@ enum SyntaxPalette {
 
 enum StatusGlyph {
     // Single template image: the Dev mark occupies vertical, not horizontal space.
-    static func image(dev: Bool) -> NSImage {
+    static func image(dev: Bool, running: Bool = false) -> NSImage {
         let image = NSImage(size: NSSize(width: 19, height: 18), flipped: false) { _ in
             NSColor.black.setStroke()
             let shift: CGFloat = dev ? 3 : 0
@@ -49,9 +49,20 @@ enum StatusGlyph {
             prompt.move(to: NSPoint(x: 3, y: 13 + shift))
             prompt.line(to: NSPoint(x: 8, y: 9 + shift))
             prompt.line(to: NSPoint(x: 3, y: 5 + shift))
-            prompt.move(to: NSPoint(x: 10.5, y: 5 + shift))
-            prompt.line(to: NSPoint(x: 16, y: 5 + shift))
+            if !running {
+                prompt.move(to: NSPoint(x: 10.5, y: 5 + shift))
+                prompt.line(to: NSPoint(x: 16, y: 5 + shift))
+            }
             prompt.stroke()
+            if running {
+                NSColor.black.setFill()
+                let play = NSBezierPath()
+                play.move(to: NSPoint(x: 10.5, y: 3 + shift))
+                play.line(to: NSPoint(x: 16.5, y: 8 + shift))
+                play.line(to: NSPoint(x: 10.5, y: 13 + shift))
+                play.close()
+                play.fill()
+            }
             if dev {
                 let label = "DEV" as NSString
                 let attrs: [NSAttributedString.Key: Any] = [
@@ -64,7 +75,7 @@ enum StatusGlyph {
             return true
         }
         image.isTemplate = true
-        image.accessibilityDescription = dev ? "ChatRun Dev" : "ChatRun"
+        image.accessibilityDescription = (dev ? "ChatRun Dev" : "ChatRun") + (running ? " Running" : "")
         return image
     }
 }

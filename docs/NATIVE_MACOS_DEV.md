@@ -42,7 +42,7 @@ including attempts by its own installer.
   terminating an active command. Focus restoration is best effort.
 - Register a project alias once by choosing its checkout root. Git discovery
   selects worktrees by exact branch/path and common-directory identity.
-  Headerless captures require an explicit folder every time.
+  Headerless captures default to the home directory, with an optional per-input Choose Folder override. A literal `# CWD: /path` or `# CWD: ~/path` selects an existing directory without project registration or worktree preparation; conflicting or invalid headers block execution.
 - Missing worktrees are planned during preflight and created only on Run. Local branches and unambiguous remote branches are resolved automatically; Configure Worktree permits an explicit path, remote or base. No default base is guessed. Git may invoke normal repository hooks during creation. Preparation is logged, and a failed preparation blocks the shell. Stop cancels at the next safe Git operation boundary.
 - Registered Projects allows explicitly forgetting an alias without changing
   Git or deleting files. Existing project registrations are preserved.
@@ -75,6 +75,12 @@ including attempts by its own installer.
   Again. Raw and Log are secondary buttons beside Copy & Close. History opens a native
   menu without consuming editor width. Context and the last-run hint are
   separated in the footer. No continuous timer/spinner while hidden or idle.
+
+## Background completion
+
+The status item changes its template glyph on the transition into or out of a run, including workspace preparation, without starting a timer or animation. The opt-in Completion Notifications menu item requests local notification authorization. Only terminal success, failure or interruption while the workspace is inactive can produce a notification, regardless of duration; cancellation is silent. Successful report or raw output copy clears the matching notification. No script, path or output is sent to Notification Center. Notification clicks reopen the current workspace. macOS notification settings and Focus may suppress delivery.
+
+Acceptance: enable the menu option in Dev, allow notifications, run `sleep 12` and switch to another app; repeat with `sleep 12; exit 7`. Check distinct titles, exit and duration, click-to-reopen, notification for short inactive runs, no notification when focused, cancelled or disabled, and clearing the matching notification after copying output, and no persistent menu bar animation. Verify Dev and Stable settings are independent.
 
 ## Compact reports
 
@@ -144,7 +150,7 @@ secrets; review before sharing. No automatic clipboard overwrite or execution.
 2. Repeat the same input; check last-run hint and separate history entries.
    Inspect an old run and return to Current Input; draft must survive.
 3. Test exit 7, false | true, invalid syntax, report/JSON/URL warnings,
-   missing or conflicting worktree/branch, fresh headerless folder selection.
+   missing or conflicting worktree/branch, headerless home default, folder override, explicit CWD and invalid/conflicting CWD.
 4. Run a sleep command, hide/reopen during execution, capture again, Stop;
    check progress, real cancelled status and no unrelated processes killed.
 5. Run a harmless large-output command; check bounded preview, full raw log,

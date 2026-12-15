@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import ChatRunCore
+import UserNotifications
 
 private enum Shortcut: Int, CaseIterable {
     case optionCommandR, controlOptionCommandR, controlOptionCommandSpace
@@ -304,7 +305,7 @@ private enum Appearance: Int, CaseIterable {
     }
 }
 
-private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate {
+private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate, UNUserNotificationCenterDelegate {
     private let hotKey = HotKey()
     private var shortcut: Shortcut?
     private var statusItem: NSStatusItem!
@@ -338,7 +339,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var runner: ShellRunner?
     private var runStoreError: String?
     private var records: [RunRecord] = []
-    private var running = false
+    private var running = false {
+        didSet { if oldValue != running { updateMenuBarRunState() } }
+    }
+    private var notificationCenter: UNUserNotificationCenter?
+    private var requestingNotificationPermission = false
+    private var pendingCompletionNotificationID: String?
+    private var completionNotificationsEnabled: Bool {
+        UserDefaults.standard.bool(forKey: "completionNotifications")
+    }
     private var stopRequested = false
     private var activeRecord: RunRecord?
     private var currentRecord: RunRecord?
@@ -411,9 +420,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             }
         }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.image = StatusGlyph.image(dev: isDev)
-        statusItem.button?.toolTip = appTitle + " · Click to show workspace; right-click for menu"
-        statusItem.button?.setAccessibilityLabel(appTitle)
+        updateMenuBarRunState()
+        // UserNotifications requires a bundled application; keep swift run usable.
+        if Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil {
+            let center = UNUserNotificationCenter.current()
+            center.delegate = self
+            notificationCenter = center
+        }
         statusItem.button?.target = self
         statusItem.button?.action = #selector(statusItemClicked(_:))
         _ = statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -484,6 +497,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         #if !BASELINE_WORKSPACE
         menu.addItem(.separator())
         #endif
+        let notifications = item("Completion Notifications", #selector(toggleCompletionNotifications(_:)))
+        notifications.state = completionNotificationsEnabled ? .on : .off
+        notifications.isEnabled = notificationCenter != nil && !requestingNotificationPermission
+        notifications.toolTip = "Notify when a command completes while the workspace is inactive."
+        menu.addItem(notifications)
         let shortcuts = NSMenuItem(title: "Global Shortcut", action: nil, keyEquivalent: "")
         let choices = NSMenu()
         for choice in Shortcut.allCases {
@@ -592,6 +610,98 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         menu.addItem(item("About \(appTitle)", #selector(showAbout(_:))))
         menu.addItem(item("Quit \(appTitle)", #selector(quit(_:)), key: "q"))
         statusMenu = menu
+    }
+
+    private func updateMenuBarRunState() {
+        guard let button = statusItem?.button else { return }
+        button.image = StatusGlyph.image(dev: isDev, running: running)
+        let title = appTitle + (running ? " · Running" : "")
+        button.toolTip = title + " · Click to show workspace; right-click for menu"
+        button.setAccessibilityLabel(title)
+    }
+
+    @objc private func toggleCompletionNotifications(_ sender: NSMenuItem) {
+        guard let center = notificationCenter, !requestingNotificationPermission else { return }
+        if completionNotificationsEnabled {
+            UserDefaults.standard.set(false, forKey: "completionNotifications")
+            if let id = pendingCompletionNotificationID {
+                acknowledgeCompletionNotification(id: id)
+            }
+            rebuildMenu()
+            return
+        }
+        requestingNotificationPermission = true
+        center.requestAuthorization(options: [.alert, .sound]) { [weak self] granted, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.requestingNotificationPermission = false
+                UserDefaults.standard.set(granted, forKey: "completionNotifications")
+                self.rebuildMenu()
+                if !granted {
+                    self.showWorkspace()
+                    self.presentError(ContextError(error?.localizedDescription ??
+                        "Notifications are not allowed. Enable \(self.appTitle) in System Settings → Notifications, then try again."))
+                }
+            }
+        }
+    }
+
+    private var workspaceIsActive: Bool {
+        NSApp.isActive && workspace?.isVisible == true &&
+            (workspace?.isKeyWindow == true || workspace?.attachedSheet?.isKeyWindow == true)
+    }
+
+    private func notifyCompletion(status: RunRecord.Status, duration: TimeInterval?,
+                                  exitCode: Int32?, id: UUID) {
+        guard let center = notificationCenter,
+              let notice = CompletionNotice.make(status: status, duration: duration, exitCode: exitCode,
+                  enabled: completionNotificationsEnabled, workspaceActive: workspaceIsActive)
+        else { return }
+        let content = UNMutableNotificationContent()
+        content.title = notice.title
+        content.body = notice.body
+        if status != .succeeded { content.sound = .default }
+        // Do not expose commands, paths, or output in Notification Center.
+        let identifier = id.uuidString
+        pendingCompletionNotificationID = identifier
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+        center.add(request) { [weak self] error in
+            if let error { NSLog("ChatRun completion notification failed: %@", error.localizedDescription) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.pendingCompletionNotificationID != identifier {
+                    center.removePendingNotificationRequests(withIdentifiers: [identifier])
+                    center.removeDeliveredNotifications(withIdentifiers: [identifier])
+                }
+            }
+        }
+    }
+
+    private func acknowledgeCompletionNotification(id: String) {
+        if pendingCompletionNotificationID == id { pendingCompletionNotificationID = nil }
+        notificationCenter?.removePendingNotificationRequests(withIdentifiers: [id])
+        notificationCenter?.removeDeliveredNotifications(withIdentifiers: [id])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.completionNotificationsEnabled, !self.workspaceIsActive,
+                  self.pendingCompletionNotificationID == notification.request.identifier else {
+                completionHandler([]); return
+            }
+            completionHandler([.banner, .list, .sound])
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+                self?.showWorkspace()
+            }
+            completionHandler()
+        }
     }
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
@@ -962,7 +1072,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private func setFooter(project: String? = nil, target: Target? = nil,
                            message: String? = nil, color: NSColor = .secondaryLabelColor,
                            detail: String? = nil) {
-        let name = project ?? target.map { URL(fileURLWithPath: $0.path).lastPathComponent }
+        let name = project ?? target.map {
+            let path = ($0.path as NSString).abbreviatingWithTildeInPath
+            return path == "~" ? "Home" : path
+        }
         projectLabel.stringValue = name ?? ""
         projectLabel.isHidden = name == nil
         branchLabel.stringValue = target?.branch ?? ""
@@ -1014,15 +1127,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         guard script.utf8.count <= 60 * 1024 else {
             setFooter(message: "Input exceeds 60 KiB.", color: .systemOrange); return
         }
-        if let registryError { setFooter(message: "Project registry unavailable: " + registryError, color: .systemRed); return }
         do {
             let headers = try Headers.parse(script)
+            if headers.project != nil, let registryError {
+                setFooter(message: "Project registry unavailable: " + registryError, color: .systemRed); return
+            }
             if lastHeaders != headers { chosen = nil }
             lastHeaders = headers
             let entry = headers.project.flatMap { projects[Context.alias($0)] }
             chooseButton.title = headers.project == nil ? "Choose Folder…" : (entry == nil ? "Register Project…" : "Choose Worktree…")
-            chooseButton.isEnabled = true
-            chooseButton.isHidden = false
+            chooseButton.isEnabled = headers.cwd == nil
+            chooseButton.isHidden = headers.cwd != nil
             setFooter(project: headers.project, message: "Resolving context…")
             let registry = projects
             let selected = chosen
@@ -1092,13 +1207,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func chooseFolder(_ sender: Any?) {
-        guard !creating, !running, inspection == nil, let headers = try? Headers.parse(input.editor.string), let window = workspace else { return }
+        guard !creating, !running, inspection == nil, let headers = try? Headers.parse(input.editor.string), headers.cwd == nil, let window = workspace else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         let existing = headers.project.flatMap { projects[Context.alias($0)] }
         if let existing { panel.directoryURL = URL(fileURLWithPath: existing.root) }
+        else if headers.project == nil { panel.directoryURL = URL(fileURLWithPath: chosen ?? FileManager.default.homeDirectoryForCurrentUser.path) }
         let token = revision
         panel.beginSheetModal(for: window) { [weak self] result in
             guard let self, result == .OK, let path = panel.url?.path, self.revision == token else { return }
@@ -1509,6 +1625,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private func handleRunEvent(_ event: ShellRunner.Event) {
         switch event {
         case .rejected(let reason):
+            guard running else { return }
+            notifyCompletion(status: .failed, duration: launchTime.map { Date().timeIntervalSince($0) },
+                             exitCode: nil, id: UUID())
             running = false
             activeRecord = nil
             launchTime = nil
@@ -1529,6 +1648,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 setFooter(project: record.project, target: record.target)
             }
             if !record.status.active {
+                notifyCompletion(status: record.status, duration: record.duration,
+                                 exitCode: record.exitCode, id: record.id)
                 running = false
                 activeRecord = nil
                 launchTime = nil
@@ -1900,6 +2021,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         self.presentError(ContextError("Cannot write report to clipboard."))
                         return
                     }
+                    self.acknowledgeCompletionNotification(id: record.id.uuidString)
                     if historical { self.restoreDraft() }
                     else {
                         self.pending?.cancel()
@@ -1940,7 +2062,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 case .success(let text):
                     let pasteboard = NSPasteboard.general
                     pasteboard.clearContents()
-                    if !pasteboard.setString(text, forType: .string) {
+                    if pasteboard.setString(text, forType: .string) {
+                        self.acknowledgeCompletionNotification(id: record.id.uuidString)
+                    } else {
                         self.presentError(ContextError("Cannot copy raw output."))
                     }
                 case .failure(let error): self.presentError(error)

@@ -49,13 +49,34 @@ final class ContextTests: XCTestCase {
         XCTAssertThrowsError(try Context.revalidate(feature))
     }
 
-    func testHeaderlessRequiresFreshDirectoryAndSubfolderCannotRegister() throws {
+    func testHeaderlessDefaultsToHomeAndSubfolderCannotRegister() throws {
         let headerless = try Headers.parse("pwd")
-        XCTAssertThrowsError(try Context.resolve(headerless, projects: [:], chosen: nil))
+        let home = try Context.inspect(FileManager.default.homeDirectoryForCurrentUser.path)
+        XCTAssertEqual(try Context.resolve(headerless, projects: [:], chosen: nil), home)
         XCTAssertEqual(try Context.resolve(headerless, projects: [:], chosen: primary.path).branch, "main")
         let sub = primary.appendingPathComponent("subfolder")
         try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: false)
         XCTAssertThrowsError(try Context.register(name: "Demo", selected: sub.path))
+    }
+
+    func testExplicitDirectoryAndLiteralPathValidation() throws {
+        let home = try Context.inspect(FileManager.default.homeDirectoryForCurrentUser.path)
+        XCTAssertEqual(try Context.resolve(Headers.parse("# CWD: ~"), projects: [:], chosen: primary.path), home)
+        let folder = root.appendingPathComponent("space $(literal)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let explicit = try Headers.parse("# CWD: " + folder.path)
+        let resolved = try Context.resolve(explicit, projects: [:], chosen: primary.path)
+        XCTAssertEqual(resolved.path, try Context.directory(folder.path))
+        XCTAssertNil(resolved.branch)
+        XCTAssertNil(resolved.common)
+        XCTAssertEqual(try Context.resolve(Headers.parse("# CWD: " + linked.path), projects: [:], chosen: nil).branch, "feature")
+        let file = root.appendingPathComponent("file")
+        try Data().write(to: file)
+        for path in ["relative/path", root.appendingPathComponent("missing").path, file.path] {
+            XCTAssertThrowsError(try Context.resolve(Headers.parse("# CWD: " + path), projects: [:], chosen: nil), path)
+        }
+        try FileManager.default.removeItem(at: folder)
+        XCTAssertThrowsError(try Context.revalidate(resolved))
     }
 
     func testCreateWorktreeIsExplicitAndMatchesHeaders() throws {

@@ -19,9 +19,19 @@ final class HeadersTests: XCTestCase {
 
     func testInvalidHeaders() {
         for input in ["# Project:", "# Project: A\n# Project: B",
-                      "# Branch: main", "# Worktree: ~/test", "# Project: A\n# Branch: "] {
+                      "# Branch: main", "# Worktree: ~/test", "# Project: A\n# Branch: ",
+                      "# CWD:", "# CWD: ~\n# cwd: /tmp", "# Project: A\n# CWD: ~",
+                      "# CWD: ~\n# Branch: main", "# CWD: ~\n# Worktree: other"] {
             XCTAssertThrowsError(try Headers.parse(input), input)
         }
+    }
+
+    func testLiteralCWD() throws {
+        let headers = try Headers.parse("# cwd: ~/Some folder/$(literal)\r\npwd\r\n# CWD: ignored")
+        XCTAssertEqual(headers.cwd, "~/Some folder/$(literal)")
+        XCTAssertNil(headers.project)
+        XCTAssertNil(try Headers.parse("pwd\n# CWD: /tmp").cwd)
+        XCTAssertEqual(try Headers.parse("# CWD: ~\npwd").cwd, "~")
     }
 
     func testHeaderlessAndCRLF() throws {
