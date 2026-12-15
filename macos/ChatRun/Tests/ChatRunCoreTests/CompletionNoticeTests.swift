@@ -2,16 +2,17 @@ import XCTest
 @testable import ChatRunCore
 
 final class CompletionNoticeTests: XCTestCase {
-    func testOnlyLongInactiveOptedInTerminalRunsNotify() {
+    func testOnlyInactiveOptedInTerminalRunsNotify() {
         func notice(_ status: RunRecord.Status = .succeeded, duration: TimeInterval? = 10,
                     enabled: Bool = true, workspaceActive: Bool = false) -> CompletionNotice? {
             CompletionNotice.make(status: status, duration: duration, exitCode: 0,
                                   enabled: enabled, workspaceActive: workspaceActive)
         }
         XCTAssertNotNil(notice())
-        XCTAssertNil(notice(duration: 9.99))
-        XCTAssertNil(notice(duration: nil))
-        XCTAssertNil(notice(duration: .infinity))
+        XCTAssertNotNil(notice(duration: 0.1))
+        XCTAssertNotNil(notice(duration: 0))
+        XCTAssertNotNil(notice(duration: nil))
+        XCTAssertNotNil(notice(duration: .infinity))
         XCTAssertNil(notice(enabled: false))
         XCTAssertNil(notice(workspaceActive: true))
         for status in [RunRecord.Status.starting, .running, .cancelling, .cancelled] {

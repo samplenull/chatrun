@@ -28,7 +28,7 @@ Click the menu bar icon to open the workspace; right-click or Control-click for 
 
 ### Background completion
 
-The menu bar glyph switches to a static play marker while a command runs, including workspace preparation; no menu bar animation or timer is used. Enable **Completion Notifications** in the right-click menu to receive a local macOS notification for successful, failed or interrupted runs of at least 10 seconds when the workspace is inactive. Success is silent; errors use the system notification sound if allowed. Cancelled runs are silent. Notifications are off by default, require macOS permission and are configured independently in Dev and Stable. Clicking a notification opens the workspace; commands, paths and output are not included.
+The menu bar glyph switches to a static play marker while a command runs, including workspace preparation; no menu bar animation or timer is used. Enable **Completion Notifications** in the right-click menu to receive a local macOS notification for successful, failed or interrupted runs of any duration when the workspace is inactive. Success is silent; errors use the system notification sound if allowed. Cancelled runs are silent. Notifications are off by default, require macOS permission and are configured independently in Dev and Stable. Clicking a notification opens the workspace; copying the corresponding report or raw output clears its notification. Commands, paths and output are not included.
 
 ### Project context
 

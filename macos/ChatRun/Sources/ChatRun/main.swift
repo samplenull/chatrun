@@ -344,6 +344,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
     private var notificationCenter: UNUserNotificationCenter?
     private var requestingNotificationPermission = false
+    private var pendingCompletionNotificationID: String?
     private var completionNotificationsEnabled: Bool {
         UserDefaults.standard.bool(forKey: "completionNotifications")
     }
@@ -478,11 +479,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         menu.addItem(item("Capture Clipboard", #selector(capture(_:))))
         menu.addItem(item("Show Workspace", #selector(resume(_:))))
-        let notifications = item("Completion Notifications", #selector(toggleCompletionNotifications(_:)))
-        notifications.state = completionNotificationsEnabled ? .on : .off
-        notifications.isEnabled = notificationCenter != nil && !requestingNotificationPermission
-        notifications.toolTip = "Notify for runs lasting at least 10 seconds when the workspace is inactive."
-        menu.addItem(notifications)
         if !projects.isEmpty {
             #if !BASELINE_WORKSPACE
             menu.addItem(.separator())
@@ -501,6 +497,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         #if !BASELINE_WORKSPACE
         menu.addItem(.separator())
         #endif
+        let notifications = item("Completion Notifications", #selector(toggleCompletionNotifications(_:)))
+        notifications.state = completionNotificationsEnabled ? .on : .off
+        notifications.isEnabled = notificationCenter != nil && !requestingNotificationPermission
+        notifications.toolTip = "Notify when a command completes while the workspace is inactive."
+        menu.addItem(notifications)
         let shortcuts = NSMenuItem(title: "Global Shortcut", action: nil, keyEquivalent: "")
         let choices = NSMenu()
         for choice in Shortcut.allCases {
@@ -623,6 +624,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         guard let center = notificationCenter, !requestingNotificationPermission else { return }
         if completionNotificationsEnabled {
             UserDefaults.standard.set(false, forKey: "completionNotifications")
+            if let id = pendingCompletionNotificationID {
+                acknowledgeCompletionNotification(id: id)
+            }
             rebuildMenu()
             return
         }
@@ -658,16 +662,32 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         content.body = notice.body
         if status != .succeeded { content.sound = .default }
         // Do not expose commands, paths, or output in Notification Center.
-        let request = UNNotificationRequest(identifier: id.uuidString, content: content, trigger: nil)
-        center.add(request) { error in
+        let identifier = id.uuidString
+        pendingCompletionNotificationID = identifier
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+        center.add(request) { [weak self] error in
             if let error { NSLog("ChatRun completion notification failed: %@", error.localizedDescription) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.pendingCompletionNotificationID != identifier {
+                    center.removePendingNotificationRequests(withIdentifiers: [identifier])
+                    center.removeDeliveredNotifications(withIdentifiers: [identifier])
+                }
+            }
         }
+    }
+
+    private func acknowledgeCompletionNotification(id: String) {
+        if pendingCompletionNotificationID == id { pendingCompletionNotificationID = nil }
+        notificationCenter?.removePendingNotificationRequests(withIdentifiers: [id])
+        notificationCenter?.removeDeliveredNotifications(withIdentifiers: [id])
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.completionNotificationsEnabled, !self.workspaceIsActive else {
+            guard let self, self.completionNotificationsEnabled, !self.workspaceIsActive,
+                  self.pendingCompletionNotificationID == notification.request.identifier else {
                 completionHandler([]); return
             }
             completionHandler([.banner, .list, .sound])
@@ -2001,6 +2021,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         self.presentError(ContextError("Cannot write report to clipboard."))
                         return
                     }
+                    self.acknowledgeCompletionNotification(id: record.id.uuidString)
                     if historical { self.restoreDraft() }
                     else {
                         self.pending?.cancel()
@@ -2041,7 +2062,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 case .success(let text):
                     let pasteboard = NSPasteboard.general
                     pasteboard.clearContents()
-                    if !pasteboard.setString(text, forType: .string) {
+                    if pasteboard.setString(text, forType: .string) {
+                        self.acknowledgeCompletionNotification(id: record.id.uuidString)
+                    } else {
                         self.presentError(ContextError("Cannot copy raw output."))
                     }
                 case .failure(let error): self.presentError(error)

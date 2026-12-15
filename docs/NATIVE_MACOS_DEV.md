@@ -78,9 +78,9 @@ including attempts by its own installer.
 
 ## Background completion
 
-The status item changes its template glyph on the transition into or out of a run, including workspace preparation, without starting a timer or animation. The opt-in Completion Notifications menu item requests local notification authorization. Only terminal success, failure or interruption after at least 10 seconds while the workspace is inactive can produce a notification; cancellation is silent. No script, path or output is sent to Notification Center. Notification clicks reopen the current workspace. macOS notification settings and Focus may suppress delivery.
+The status item changes its template glyph on the transition into or out of a run, including workspace preparation, without starting a timer or animation. The opt-in Completion Notifications menu item requests local notification authorization. Only terminal success, failure or interruption while the workspace is inactive can produce a notification, regardless of duration; cancellation is silent. Successful report or raw output copy clears the matching notification. No script, path or output is sent to Notification Center. Notification clicks reopen the current workspace. macOS notification settings and Focus may suppress delivery.
 
-Acceptance: enable the menu option in Dev, allow notifications, run `sleep 12` and switch to another app; repeat with `sleep 12; exit 7`. Check distinct titles, exit and duration, click-to-reopen, no notification when focused, under 10 seconds, cancelled or disabled, and no persistent menu bar animation. Verify Dev and Stable settings are independent.
+Acceptance: enable the menu option in Dev, allow notifications, run `sleep 12` and switch to another app; repeat with `sleep 12; exit 7`. Check distinct titles, exit and duration, click-to-reopen, notification for short inactive runs, no notification when focused, cancelled or disabled, and clearing the matching notification after copying output, and no persistent menu bar animation. Verify Dev and Stable settings are independent.
 
 ## Compact reports
 
