@@ -157,8 +157,8 @@ public enum Context {
 
     public static func resolve(_ headers: Headers, projects: [String: Project], chosen: String?) throws -> Target {
         guard let name = headers.project else {
-            guard let chosen else { throw ContextError("No Project header. Choose a directory for this input.") }
-            return try inspect(chosen)
+            // An explicit CWD is authoritative; a folder choice only overrides the home default.
+            return try inspect(headers.cwd ?? chosen ?? FileManager.default.homeDirectoryForCurrentUser.path)
         }
         guard let entry = projects[alias(name)] else {
             throw ContextError("Unregistered project: \(name). Choose its directory.")

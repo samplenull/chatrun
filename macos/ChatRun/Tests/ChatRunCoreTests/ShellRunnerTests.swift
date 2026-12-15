@@ -35,7 +35,7 @@ final class ShellRunnerTests: XCTestCase {
         var rejected: [String] { lock.lock(); defer { lock.unlock() }; return failures }
     }
 
-    private func execute(_ script: String, timeout: TimeInterval = 15,
+    private func execute(_ script: String, timeout: TimeInterval = 15, useChosenFolder: Bool = true,
                          onEvent: ((ShellRunner.Event) -> Void)? = nil) throws -> (RunRecord, Data, Bool) {
         let finished = expectation(description: "Run completed")
         let observations = Observations()
@@ -48,13 +48,28 @@ final class ShellRunnerTests: XCTestCase {
             default: break
             }
         }
-        runner.start(script: script, expected: target, projects: [:], chosen: target.path)
+        runner.start(script: script, expected: target, projects: [:], chosen: useChosenFolder ? target.path : nil)
         wait(for: [finished], timeout: timeout)
         guard let result = observations.updates.last, !result.0.status.active else {
             runner.stop()
             throw ContextError("Missing terminal result: \(observations.rejected)")
         }
         return result
+    }
+
+    func testRunWithExplicitCWDAndDefaultHome() throws {
+        let (explicit, _, _) = try execute("# CWD: " + root.path + "\npwd -P", useChosenFolder: false)
+        XCTAssertEqual(explicit.status, .succeeded, explicit.error ?? "")
+        XCTAssertNil(explicit.project)
+        XCTAssertEqual(explicit.target, target)
+        XCTAssertTrue(OutputText.plain(try store.rawOutput(explicit.id)).contains(target.path))
+
+        target = try Context.inspect(FileManager.default.homeDirectoryForCurrentUser.path)
+        let (home, _, _) = try execute("pwd -P", useChosenFolder: false)
+        XCTAssertEqual(home.status, .succeeded, home.error ?? "")
+        XCTAssertNil(home.project)
+        XCTAssertEqual(home.target, target)
+        XCTAssertTrue(OutputText.plain(try store.rawOutput(home.id)).contains(target.path))
     }
 
     func testRunPreparesWorktreeBeforeShellAndLogsPreparation() throws {

@@ -34,7 +34,14 @@ Click the menu bar icon to open the workspace; right-click or Control-click for 
 git status --short
 ```
 
-An optional Worktree header selects an exact local worktree by basename or path. Project aliases are explicitly registered. Worktree and Branch must agree; unresolved or conflicting context blocks execution. Headerless snippets require a fresh explicit folder choice.
+An optional Worktree header selects an exact local worktree by basename or path. Project aliases are explicitly registered. Worktree and Branch must agree; unresolved or conflicting context blocks execution. For commands outside a registered project, use an absolute directory or a home-relative path (including `~`) in a literal CWD header:
+
+```sh
+# CWD: ~/Library/Developer
+du -sh *
+```
+
+Headerless snippets start in your home directory. Choose Folder can override that default for the current input only; the last project's directory is never inherited. CWD cannot be combined with Project, Worktree or Branch. An invalid or unavailable explicit path blocks execution. Git metadata is displayed if present, but directory mode never prepares a worktree.
 
 ### Output and typography
 

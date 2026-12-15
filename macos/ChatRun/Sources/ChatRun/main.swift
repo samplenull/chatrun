@@ -962,7 +962,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private func setFooter(project: String? = nil, target: Target? = nil,
                            message: String? = nil, color: NSColor = .secondaryLabelColor,
                            detail: String? = nil) {
-        let name = project ?? target.map { URL(fileURLWithPath: $0.path).lastPathComponent }
+        let name = project ?? target.map {
+            let path = ($0.path as NSString).abbreviatingWithTildeInPath
+            return path == "~" ? "Home" : path
+        }
         projectLabel.stringValue = name ?? ""
         projectLabel.isHidden = name == nil
         branchLabel.stringValue = target?.branch ?? ""
@@ -1014,15 +1017,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         guard script.utf8.count <= 60 * 1024 else {
             setFooter(message: "Input exceeds 60 KiB.", color: .systemOrange); return
         }
-        if let registryError { setFooter(message: "Project registry unavailable: " + registryError, color: .systemRed); return }
         do {
             let headers = try Headers.parse(script)
+            if headers.project != nil, let registryError {
+                setFooter(message: "Project registry unavailable: " + registryError, color: .systemRed); return
+            }
             if lastHeaders != headers { chosen = nil }
             lastHeaders = headers
             let entry = headers.project.flatMap { projects[Context.alias($0)] }
             chooseButton.title = headers.project == nil ? "Choose Folder…" : (entry == nil ? "Register Project…" : "Choose Worktree…")
-            chooseButton.isEnabled = true
-            chooseButton.isHidden = false
+            chooseButton.isEnabled = headers.cwd == nil
+            chooseButton.isHidden = headers.cwd != nil
             setFooter(project: headers.project, message: "Resolving context…")
             let registry = projects
             let selected = chosen
@@ -1092,13 +1097,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func chooseFolder(_ sender: Any?) {
-        guard !creating, !running, inspection == nil, let headers = try? Headers.parse(input.editor.string), let window = workspace else { return }
+        guard !creating, !running, inspection == nil, let headers = try? Headers.parse(input.editor.string), headers.cwd == nil, let window = workspace else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         let existing = headers.project.flatMap { projects[Context.alias($0)] }
         if let existing { panel.directoryURL = URL(fileURLWithPath: existing.root) }
+        else if headers.project == nil { panel.directoryURL = URL(fileURLWithPath: chosen ?? FileManager.default.homeDirectoryForCurrentUser.path) }
         let token = revision
         panel.beginSheetModal(for: window) { [weak self] result in
             guard let self, result == .OK, let path = panel.url?.path, self.revision == token else { return }

@@ -42,7 +42,7 @@ including attempts by its own installer.
   terminating an active command. Focus restoration is best effort.
 - Register a project alias once by choosing its checkout root. Git discovery
   selects worktrees by exact branch/path and common-directory identity.
-  Headerless captures require an explicit folder every time.
+  Headerless captures default to the home directory, with an optional per-input Choose Folder override. A literal `# CWD: /path` or `# CWD: ~/path` selects an existing directory without project registration or worktree preparation; conflicting or invalid headers block execution.
 - Missing worktrees are planned during preflight and created only on Run. Local branches and unambiguous remote branches are resolved automatically; Configure Worktree permits an explicit path, remote or base. No default base is guessed. Git may invoke normal repository hooks during creation. Preparation is logged, and a failed preparation blocks the shell. Stop cancels at the next safe Git operation boundary.
 - Registered Projects allows explicitly forgetting an alias without changing
   Git or deleting files. Existing project registrations are preserved.
@@ -144,7 +144,7 @@ secrets; review before sharing. No automatic clipboard overwrite or execution.
 2. Repeat the same input; check last-run hint and separate history entries.
    Inspect an old run and return to Current Input; draft must survive.
 3. Test exit 7, false | true, invalid syntax, report/JSON/URL warnings,
-   missing or conflicting worktree/branch, fresh headerless folder selection.
+   missing or conflicting worktree/branch, headerless home default, folder override, explicit CWD and invalid/conflicting CWD.
 4. Run a sleep command, hide/reopen during execution, capture again, Stop;
    check progress, real cancelled status and no unrelated processes killed.
 5. Run a harmless large-output command; check bounded preview, full raw log,
