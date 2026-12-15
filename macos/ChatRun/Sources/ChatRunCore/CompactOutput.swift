@@ -4,6 +4,9 @@ import Foundation
 public struct CompactOutput: Sendable {
     public let runID: UUID
     public let text: String
+    public let totalLines: Int
+    public let shownLines: Int
+    public let originalBytes: Int
 
     /// Keep live output untouched. The UI uses this policy only for saved runs.
     /// CRLF counts once, while standalone CR progress updates count as rows.
@@ -21,6 +24,21 @@ public struct CompactOutput: Sendable {
         return (preview.count >= 4096 || breaks >= 40, false)
     }
 
+    /// Decide whether a completed scan actually improves on the full Output.
+    /// A truncated preview always keeps Compact available for access to earlier evidence.
+    public func presentation(truncated: Bool) -> (offered: Bool, automatic: Bool) {
+        if truncated { return (true, true) }
+        let removed = totalLines - shownLines
+        let saved = originalBytes - text.utf8.count
+        let lineRatio = Double(removed) / Double(max(1, totalLines))
+        let byteRatio = Double(saved) / Double(max(1, originalBytes))
+        let offered = (removed >= 5 && lineRatio >= 0.10 && saved > 0)
+            || (saved >= 1024 && byteRatio >= 0.10)
+        let automatic = offered && ((removed >= 10 && lineRatio >= 0.40)
+            || (saved >= 4096 && byteRatio >= 0.40))
+        return (offered, automatic)
+    }
+
     public init(file: URL, runID: UUID) throws {
         self.runID = runID
         let file = try FileHandle(forReadingFrom: file)
@@ -29,10 +47,12 @@ public struct CompactOutput: Sendable {
         var builder = Builder()
         var line = [UInt8]()
         var clipped = false
+        var byteCount = 0
         while true {
             try Task.checkCancellation()
             guard let data = try file.read(upToCount: 64 * 1024), !data.isEmpty else { break }
             scanner.consume(data) { byte in
+                byteCount += 1
                 if byte == 10 {
                     builder.append(line, clipped: clipped)
                     line.removeAll(keepingCapacity: true)
@@ -48,7 +68,11 @@ public struct CompactOutput: Sendable {
             }
         }
         if !line.isEmpty { builder.append(line, clipped: clipped) }
-        text = builder.finish()
+        let rendered = builder.finish()
+        text = rendered.text
+        totalLines = rendered.total
+        shownLines = rendered.shown
+        originalBytes = byteCount
     }
 }
 
@@ -182,7 +206,7 @@ private struct Builder {
         pending.removeAll(keepingCapacity: true)
     }
 
-    mutating func finish() -> String {
+    mutating func finish() -> (text: String, total: Int, shown: Int) {
         flush()
         return excerpt.render(total: count, clipped: clippedLines)
     }
@@ -273,7 +297,7 @@ private struct Excerpt {
         if tail.count > 12 { tail.removeFirst() }
     }
 
-    func render(total: Int, clipped: Int) -> String {
+    func render(total: Int, clipped: Int) -> (text: String, total: Int, shown: Int) {
         var rows = folded
         if isExcerpt {
             var selected = [Int: Row]()
@@ -288,6 +312,6 @@ private struct Excerpt {
         let mode = isExcerpt ? "selected excerpts" : "folded output"
         let clipping = clipped == 0 ? "" : " · \(clipped) long lines clipped"
         let header = "[Compact · \(mode) · \(rows.count) shown of \(total) lines\(clipping) · full log saved locally]"
-        return ([header] + body).joined(separator: "\n")
+        return (([header] + body).joined(separator: "\n"), total, rows.count)
     }
 }

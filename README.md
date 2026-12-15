@@ -24,7 +24,7 @@ Click the menu bar icon to open the workspace; right-click or Control-click for 
 1. Copy a complete shell snippet and press the capture shortcut (Stable default Option–Command–R; Dev default Control–Option–Command–R).
 2. Review the script and resolved project, worktree and branch. Register a project alias or explicitly choose a folder when needed.
 3. Press **Run** or Command–Return. Output streams into the floating workspace. Stop cancels the active process group; hiding the window does not cancel it.
-4. After completion, press Return or **Copy & Close** (Command–Shift–Return) to copy the selected report and close the workspace. Long output automatically opens in **Compact** once the excerpt is ready. Control–Tab switches between Output and Compact and returns focus to the copy action. **Raw** copies the full raw output; **Log** reveals the saved file in Finder. **Paste** in the Input header captures clipboard text for review.
+4. After completion, press Return or **Copy & Close** (Command–Shift–Return) to copy the selected report and close the workspace. Long output automatically opens in **Compact** only when the completed scan substantially reduces the output or the preview is truncated. Control–Tab switches between Output and Compact and returns focus to the copy action. **Raw** copies the full raw output; **Log** reveals the saved file in Finder. **Paste** in the Input header captures clipboard text for review.
 
 ### Background completion
 
@@ -55,9 +55,13 @@ Right-click the menu bar icon and choose **Typography** to configure the shared 
 
 If the requested branch has no worktree, ChatRun previews a preparation plan and creates the worktree only on Run. It uses an existing local branch, an unambiguous cached tracking ref, or fetches the named branch from the sole configured remote. Configure Worktree allows an explicit path, remote or new branch base when needed. No branch is silently created from main. A failed preparation blocks the script; preparation messages are included in the run log.
 
+### Run history
+
+Saved runs remain immutable. **Run Again** runs the saved script in its original directory and Git context after revalidation; a changed or unavailable target blocks replay. **Edit & Run** loads the saved script into editable Input without executing it, preserving the saved context until you explicitly change the headers or choose a folder. Replacing unsaved input requires confirmation. Every execution creates a new history entry.
+
 ### Compact reports
 
-Compact scans eligible completed logs in the background, folds routine progress and repetition, and preserves sampled diagnostics and outcomes. Gaps in original line numbers identify omitted ranges. It requires no AI inference. It is an excerpt, not a guarantee that every relevant line survived; use the full saved log for dense or unfamiliar output.
+Compact scans eligible completed logs in the background, folds routine progress and repetition, and preserves sampled diagnostics and outcomes. Gaps in original line numbers identify omitted ranges. It requires no AI inference. Compact is hidden if the scan produces no useful reduction (unless the Output preview is truncated). It is an excerpt, not a guarantee that every relevant line survived; use the full saved log for dense or unfamiliar output.
 
 ### Execution and privacy
 

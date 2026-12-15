@@ -79,6 +79,22 @@ final class ContextTests: XCTestCase {
         XCTAssertThrowsError(try Context.revalidate(resolved))
     }
 
+    func testReplayUsesSavedDirectoryAndRejectsChangedGitContext() throws {
+        let project = try Context.register(name: "Demo", selected: primary.path)
+        let registry = ["demo": project]
+        let headers = try Headers.parse("# Project: Demo\n# Branch: feature")
+        let saved = try Context.resolve(headers, projects: registry, chosen: nil)
+        XCTAssertEqual(try Context.resolveSavedTarget(headers, projects: registry, target: saved), saved)
+        XCTAssertThrowsError(try Context.resolveSavedTarget(Headers.parse("# Project: Demo"), projects: registry, target: saved))
+        XCTAssertThrowsError(try Context.resolveSavedTarget(headers, projects: [:], target: saved))
+        let plain = try Headers.parse("pwd")
+        let folder = try Context.inspect(root.path)
+        XCTAssertEqual(try Context.resolveSavedTarget(plain, projects: registry, target: folder), folder)
+        try git(["switch", "-c", "changed"], in: linked)
+        XCTAssertThrowsError(try Context.resolveSavedTarget(headers, projects: registry, target: saved))
+        XCTAssertThrowsError(try Context.resolveSavedTarget(plain, projects: registry, target: saved))
+    }
+
     func testCreateWorktreeIsExplicitAndMatchesHeaders() throws {
         try git(["branch", "next"])
         let project = try Context.register(name: "Demo", selected: primary.path)
