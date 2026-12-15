@@ -7,12 +7,14 @@ final class CompactOutputTests: XCTestCase {
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("research/foundation")
 
-    private func compact(_ text: String) throws -> String {
+    private func scan(_ text: String) throws -> CompactOutput {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data(text.utf8).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
-        return try CompactOutput(file: url, runID: UUID()).text
+        return try CompactOutput(file: url, runID: UUID())
     }
+
+    private func compact(_ text: String) throws -> String { try scan(text).text }
 
     func testCompactPresentationThresholds() {
         func policy(_ text: String) -> (offered: Bool, automatic: Bool) {
@@ -28,6 +30,34 @@ final class CompactOutputTests: XCTestCase {
         XCTAssertFalse(policy(String(repeating: "x", count: 16383)).automatic)
         XCTAssertTrue(policy(String(repeating: "x", count: 16384)).automatic)
         XCTAssertTrue(CompactOutput.availability(preview: Data(), truncated: true).automatic)
+    }
+
+    func testPresentationRequiresUsefulReduction() throws {
+        let unique = (0..<162).map { "entry \($0) group \($0 % 3) details" }
+        let unchanged = try scan(unique.joined(separator: "\n"))
+        XCTAssertEqual(unchanged.totalLines, 162)
+        XCTAssertEqual(unchanged.shownLines, 162)
+        XCTAssertFalse(unchanged.presentation(truncated: false).offered)
+        XCTAssertTrue(unchanged.presentation(truncated: true).offered)
+        XCTAssertTrue(unchanged.presentation(truncated: true).automatic)
+
+        let marginal = try scan((unique.dropLast(4) + Array(repeating: "same entry", count: 4)).joined(separator: "\n"))
+        XCTAssertEqual(marginal.shownLines, 159)
+        XCTAssertFalse(marginal.presentation(truncated: false).offered)
+
+        let moderatelyFolded = try scan((Array(unique.prefix(119)) + Array(repeating: "routine progress repeated", count: 43)).joined(separator: "\n"))
+        XCTAssertEqual(moderatelyFolded.shownLines, 120)
+        XCTAssertTrue(moderatelyFolded.presentation(truncated: false).offered)
+        XCTAssertFalse(moderatelyFolded.presentation(truncated: false).automatic)
+
+        let strong = try scan(Array(repeating: "routine progress repeated", count: 162).joined(separator: "\n"))
+        XCTAssertTrue(strong.presentation(truncated: false).offered)
+        XCTAssertTrue(strong.presentation(truncated: false).automatic)
+
+        let long = try scan(String(repeating: "x", count: 20000))
+        XCTAssertEqual(long.totalLines, long.shownLines)
+        XCTAssertTrue(long.presentation(truncated: false).offered)
+        XCTAssertTrue(long.presentation(truncated: false).automatic)
     }
 
     func testSuppliedLabelsAndEvidence() throws {

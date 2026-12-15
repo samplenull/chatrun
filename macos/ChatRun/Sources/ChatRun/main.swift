@@ -315,6 +315,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let input = Pane("Input", detail: "", editable: true)
     private let output = Pane("Output", detail: "", editable: false)
     private let runButton = NSButton(title: "Run", target: nil, action: nil)
+    private let editSavedButton = NSButton(title: "Edit & Run", target: nil, action: nil)
     private let copyButton = NSButton(title: "Copy & Close", target: nil, action: nil)
     private let stopButton = NSButton(title: "Stop", target: nil, action: nil)
     private let captureButton = NSButton(title: "", target: nil, action: nil)
@@ -357,6 +358,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var inspectionData = Data()
     private var inspectionTruncated = false
     private var savedDraft: String?
+    private var replayTarget: Target?
     private var elapsedTimer: Timer?
     private var completionFocus = false
     private var launchTime: Date?
@@ -1051,6 +1053,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         rebuildHistory()
         captured = true
         chosen = nil
+        replayTarget = nil
         lastHeaders = nil
         refreshContext()
         workspace?.makeFirstResponder(input.editor)
@@ -1132,7 +1135,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             if headers.project != nil, let registryError {
                 setFooter(message: "Project registry unavailable: " + registryError, color: .systemRed); return
             }
-            if lastHeaders != headers { chosen = nil }
+            if lastHeaders != headers { chosen = nil; replayTarget = nil }
             lastHeaders = headers
             let entry = headers.project.flatMap { projects[Context.alias($0)] }
             chooseButton.title = headers.project == nil ? "Choose Folder…" : (entry == nil ? "Register Project…" : "Choose Worktree…")
@@ -1141,8 +1144,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             setFooter(project: headers.project, message: "Resolving context…")
             let registry = projects
             let selected = chosen
+            let savedTarget = replayTarget
             let work = DispatchWorkItem { [weak self] in
                 let result = Result { () -> (Target, Context.WorktreePlan?) in
+                    if let savedTarget {
+                        return (try Context.resolveSavedTarget(headers, projects: registry, target: savedTarget), nil)
+                    }
                     do { return (try Context.resolve(headers, projects: registry, chosen: selected), nil) }
                     catch {
                         guard let entry, headers.branch != nil else { throw error }
@@ -1179,7 +1186,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     case .failure(let error):
                         var messages = [Context.formatWarning(script), error.localizedDescription].compactMap { $0 }
                         if case .success = syntax {
-                            self.createButton.isEnabled = entry?.common != nil && headers.branch != nil
+                            self.createButton.isEnabled = savedTarget == nil && entry?.common != nil && headers.branch != nil
                         } else if case .failure(let syntaxError) = syntax {
                             messages.append(syntaxError.localizedDescription)
                         }
@@ -1245,6 +1252,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         self.projects = updated
                         self.rebuildMenu()
                         self.chosen = directory
+                        self.replayTarget = nil
                         self.refreshContext()
                     case .failure(let error):
                         self.refreshContext()
@@ -1409,6 +1417,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private func configureExecutionControls() {
         for (button, selector, symbol, help) in [
             (runButton, #selector(runCommand(_:)), "play.fill", "Run (⌘↩)"),
+            (editSavedButton, #selector(editSavedRun(_:)), "pencil", "Load saved script into editable Input"),
             (copyButton, #selector(copyAndClose(_:)), "doc.on.doc", "Copy report and close (⌘⇧↩)"),
             (stopButton, #selector(stopCommand(_:)), "stop.fill", "Stop the active process group")
         ] {
@@ -1453,6 +1462,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         outputMode.isHidden = true
         output.headingGroup.isHidden = false
         stopButton.isHidden = true
+        editSavedButton.isHidden = true
         copyButton.isHidden = true
         statusLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1512,7 +1522,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let space = NSView()
         space.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let actions = NSStackView(views: [
-            runButton, rawButton, logButton, copyButton, stopButton,
+            editSavedButton, runButton, rawButton, logButton, copyButton, stopButton,
         ])
         actions.orientation = .horizontal
         actions.alignment = .centerY
@@ -1527,12 +1537,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private var displayedRecord: RunRecord? { inspection ?? currentRecord }
     private var canRun: Bool {
-        captured && target != nil && runner != nil && !running && !creating && !rawCopyInProgress && inspection == nil
+        (inspection != nil || (captured && target != nil)) && runner != nil && !running && !creating && !rawCopyInProgress
     }
 
     private func updateActions() {
-        let warning = captured && inspection == nil ? Context.formatWarning(input.editor.string) : nil
-        runButton.title = warning == nil ? (currentRecord == nil ? "Run" : "Run Again") : "Run Anyway"
+        let warning = captured || inspection != nil ? Context.formatWarning(input.editor.string) : nil
+        runButton.title = warning == nil ? (displayedRecord == nil ? "Run" : "Run Again") : "Run Anyway"
         runButton.isEnabled = canRun
         let hasResult = displayedRecord.map { !$0.status.active } ?? false
         let canCopy = hasResult && runStore != nil && !running && !creating && !rawCopyInProgress
@@ -1557,7 +1567,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         logButton.isHidden = !hasResult || running
         rawButton.isEnabled = canCopy
         logButton.isEnabled = canCopy
-        runButton.isHidden = running || inspection != nil
+        runButton.isHidden = running
+        editSavedButton.isHidden = inspection == nil || running
+        editSavedButton.isEnabled = inspection != nil && !running && !creating && !rawCopyInProgress
         copyButton.isHidden = !hasResult || running
         WorkspaceAppearance.tint(runButton, primary: !hasResult)
         WorkspaceAppearance.tint(copyButton, primary: true)
@@ -1573,27 +1585,81 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         updateStatus()
     }
 
+    private var replacesUnsavedDraft: Bool {
+        guard inspection != nil, currentRecord == nil, let draft = savedDraft else { return false }
+        return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && draft != input.editor.string
+    }
+
+    // History stays immutable. Explicit replay or edit promotes the saved input,
+    // with its exact target pinned until the user changes the context.
+    private func adoptSavedRun(_ record: RunRecord) {
+        inspection = nil
+        inspectionData = Data()
+        inspectionTruncated = false
+        savedDraft = nil
+        captured = true
+        clipboardError = nil
+        chosen = record.target.path
+        replayTarget = record.target
+        lastHeaders = try? Headers.parse(input.editor.string)
+        target = record.target
+        worktreePlan = nil
+        input.editor.isEditable = true
+        input.editor.undoManager?.removeAllActions()
+        rebuildHistory()
+    }
+
+    @objc private func editSavedRun(_ sender: Any?) {
+        guard let record = inspection, !running, !creating, !rawCopyInProgress,
+              let window = workspace, window.attachedSheet == nil else { return }
+        let token = revision
+        func edit() {
+            guard revision == token, inspection?.id == record.id else { return }
+            adoptSavedRun(record)
+            clearResult()
+            refreshContext()
+            window.makeFirstResponder(input.editor)
+        }
+        if replacesUnsavedDraft {
+            let alert = NSAlert()
+            alert.messageText = "Replace current input?"
+            alert.informativeText = "Your unsaved input will be replaced by the saved script. History is unchanged."
+            alert.addButton(withTitle: "Edit Saved Script")
+            alert.addButton(withTitle: "Cancel")
+            alert.beginSheetModal(for: window) { response in
+                if response == .alertFirstButtonReturn { edit() }
+            }
+        } else { edit() }
+    }
+
     @objc private func runCommand(_ sender: Any?) {
-        guard canRun, let runner, let expected = target, let window = workspace,
+        guard canRun, let runner, let expected = inspection?.target ?? target, let window = workspace,
               window.attachedSheet == nil else { return }
         let script = input.editor.string
-        let preparation = worktreePlan
-        if let warning = Context.formatWarning(script) {
-            let token = revision
-            let alert = NSAlert()
-            alert.messageText = "Run this input anyway?"
-            alert.informativeText = warning + " Shell syntax and context will still be checked."
-            alert.addButton(withTitle: "Run Anyway")
-            alert.addButton(withTitle: "Cancel")
-            alert.beginSheetModal(for: window) { [weak self] response in
-                guard let self, response == .alertFirstButtonReturn, self.revision == token,
-                      self.canRun, self.target == expected, self.worktreePlan == preparation,
-                      self.input.editor.string == script else { return }
-                self.beginRun(runner, script: script, expected: expected, preparation: preparation)
-            }
-        } else {
+        let saved = inspection
+        let preparation = saved == nil ? worktreePlan : nil
+        let token = revision
+        func launch() {
+            guard revision == token, canRun, inspection?.id == saved?.id,
+                  (inspection?.target ?? target) == expected,
+                  (saved != nil || worktreePlan == preparation), input.editor.string == script else { return }
+            if let saved { adoptSavedRun(saved) }
             beginRun(runner, script: script, expected: expected, preparation: preparation)
         }
+        let warning = Context.formatWarning(script)
+        if warning != nil || replacesUnsavedDraft {
+            let alert = NSAlert()
+            alert.messageText = warning == nil ? "Replace current input and run?" : "Run this input anyway?"
+            alert.informativeText = [
+                warning.map { $0 + " Shell syntax and context will still be checked." },
+                replacesUnsavedDraft ? "Your unsaved input will be replaced by the saved script. History is unchanged." : nil
+            ].compactMap { $0 }.joined(separator: "\n\n")
+            alert.addButton(withTitle: warning == nil ? "Run Again" : "Run Anyway")
+            alert.addButton(withTitle: "Cancel")
+            alert.beginSheetModal(for: window) { response in
+                if response == .alertFirstButtonReturn { launch() }
+            }
+        } else { launch() }
     }
 
     private func beginRun(_ runner: ShellRunner, script: String, expected: Target, preparation: Context.WorktreePlan?) {
@@ -1735,7 +1801,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         else { return }
         let automatic = preferCompact && policy.automatic
         compactAutoPending = automatic
-        scanCompact(record: record, store: store, automatic: automatic)
+        scanCompact(record: record, store: store, automatic: automatic, truncated: truncated)
     }
 
     @objc private func changeOutputMode(_ sender: NSButton) {
@@ -1761,7 +1827,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if copyButton.isEnabled { focusCopyAction() }
     }
 
-    private func scanCompact(record: RunRecord, store: RunStore, automatic: Bool) {
+    private func scanCompact(record: RunRecord, store: RunStore, automatic: Bool, truncated: Bool) {
         let file = store.logURL(record.id)
         compactTask = Task.detached(priority: .userInitiated) { [weak self] in
             let result = Result { try CompactOutput(file: file, runID: record.id) }
@@ -1772,9 +1838,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 self.compactAutoPending = false
                 switch result {
                 case .success(let compact):
-                    self.compactOutput = compact
-                    if automatic && !self.rawCopyInProgress {
-                        self.outputMode.selectedSegment = 1
+                    let presentation = compact.presentation(truncated: truncated)
+                    if presentation.offered {
+                        self.compactOutput = compact
+                        if automatic && presentation.automatic && !self.rawCopyInProgress {
+                            self.outputMode.selectedSegment = 1
+                        }
                     }
                 case .failure(let error):
                     self.output.headingGroup.toolTip = "Compact unavailable: " + error.localizedDescription
@@ -2031,6 +2100,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         self.input.editor.string = ""
                         self.typography.apply(to: self.input.editor)
                         self.chosen = nil
+                        self.replayTarget = nil
                         self.lastHeaders = nil
                         self.target = nil
                         self.worktreePlan = nil

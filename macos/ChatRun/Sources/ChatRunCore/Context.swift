@@ -192,6 +192,15 @@ public enum Context {
         return target
     }
 
+    /// Replay must never select another directory or branch or prepare a new worktree.
+    public static func resolveSavedTarget(_ headers: Headers, projects: [String: Project], target: Target) throws -> Target {
+        let resolved = try resolve(headers, projects: projects, chosen: target.path)
+        guard resolved == target else {
+            throw ContextError("Saved execution context changed. Edit the context before running.")
+        }
+        return resolved
+    }
+
     public static func revalidate(_ target: Target) throws {
         guard try inspect(target.path) == target else {
             throw ContextError("Directory, repository identity or branch changed. Resolve context again.")

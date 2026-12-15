@@ -60,7 +60,7 @@ including attempts by its own installer.
   shortcut; plain Return copies in completion focus, not in the input editor.
   Copy Raw and Full Log are available for saved results. History is selected
   from Input and is read-only; returning to Current Input restores its draft.
-  Repeating a completed script does not require extra confirmation.
+  Run Again replays a saved script in its exact saved context, revalidated by the runner. Edit & Run loads it into editable Input without executing; changing headers or choosing a folder releases the saved target. Replacing unsaved input requires confirmation. New runs create separate history entries.
 - System/Light/Dark and Editor Font Size (12–22 pt, default 15) are persisted.
   TextKit lexical syntax coloring does not modify the script; complex
   heredocs and nested substitutions are not a full zsh grammar parse.
@@ -86,12 +86,9 @@ Acceptance: enable the menu option in Dev, allow notifications, run `sleep 12` a
 
 The output header shows Output until a compact report is ready. After
 completion, runs with at least 4 KiB or 40 line breaks are scanned in the
-background. The Output / Compact tabs appear only after a successful scan.
-Control+Tab switches between the two available tabs and returns focus to
-Copy & Close. Return copies the selected report and closes the workspace
+background. The Output / Compact tabs appear only after a useful scan (or when the Output preview is truncated). For a complete preview, Compact must save at least five lines and 10% of lines with a net byte reduction, or at least 1 KiB and 10% of bytes. Automatic selection additionally requires at least 40% reduction with ten lines saved or 4 KiB saved. Control+Tab switches between the two available tabs and returns focus to Copy & Close. Return copies the selected report and closes the workspace
 in completion review; Return in the Input editor continues editing.
-New runs automatically select Compact at 16 KiB, 120 line breaks or a
-truncated preview; the main copy action waits for that automatic scan.
+New runs are candidates for automatic Compact at 16 KiB, 120 line breaks or a truncated preview; the main copy action waits for that scan and selects Compact only if the result qualifies.
 Smaller runs and historical results open in Output. Copy & Close copies
 the usual report with its 64 KiB preview. A failed scan leaves Output
 available.
