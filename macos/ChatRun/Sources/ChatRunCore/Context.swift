@@ -219,11 +219,17 @@ public enum Context {
     }
 
     public static func syntaxError(_ script: String) -> String? {
+        syntaxDiagnostic(script)?.message
+    }
+
+    public static func syntaxDiagnostic(_ script: String) -> ShellSyntaxDiagnostic? {
         do {
             try validateScript(script)
             return nil
+        } catch let diagnostic as ShellSyntaxDiagnostic {
+            return diagnostic
         } catch {
-            return error.localizedDescription
+            return ShellSyntaxDiagnostic(message: error.localizedDescription, line: nil)
         }
     }
 
@@ -497,7 +503,8 @@ public enum Context {
         guard script.utf8.count <= 60 * 1024, !script.contains("\0") else {
             throw ContextError("Input exceeds 60 KiB or contains a NUL byte.")
         }
-        // Use a private file descriptor rather than expose script content as a process argument.
+        // Check a named private file so zsh reports source line numbers.
+        // Only the temporary path, never the script contents, is a process argument.
         let fm = FileManager.default
         let temp = fm.temporaryDirectory.appendingPathComponent("chatrun-preflight-" + UUID().uuidString)
         try fm.createDirectory(at: temp, withIntermediateDirectories: false,
@@ -508,13 +515,13 @@ public enum Context {
                             attributes: [.posixPermissions: 0o600]) else {
             throw ContextError("Cannot prepare shell syntax check.")
         }
-        let handle = try FileHandle(forReadingFrom: file)
-        defer { try? handle.close() }
-        let (code, diagnostics) = try command("/bin/zsh", ["-f", "-n"], input: handle, captureError: true)
+        let (code, diagnostics) = try command("/bin/zsh", ["-f", "-n", file.path], captureError: true)
         if code != 0 {
-            let detail = String(decoding: diagnostics, as: UTF8.self)
-                .split(whereSeparator: \.isNewline).first.map { String($0.prefix(200)) } ?? "Invalid input."
-            throw ContextError("Shell syntax: " + detail)
+            let output = String(decoding: diagnostics, as: UTF8.self)
+            // Keep the diagnostic stable and omit the random temporary path.
+            let prefix = file.path + ":"
+            let normalized = output.hasPrefix(prefix) ? "zsh:" + String(output.dropFirst(prefix.count)) : output
+            throw ShellSyntaxDiagnostic.fromZsh(normalized)
         }
     }
 
