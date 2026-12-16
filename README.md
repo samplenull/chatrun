@@ -53,7 +53,21 @@ Output highlights Git references and changes, build progress, test results and d
 
 Right-click the menu bar icon and choose **Typography** to configure the shared Input and Output font family, style, size, line height, character spacing and ligatures. The optional Victor Mono preset uses an installed SemiBold face, 18 pt and 115% line height; system monospaced remains the default. Dev and Stable keep independent preferences.
 
-If the requested branch has no worktree, ChatRun previews a preparation plan and creates the worktree only on Run. It uses an existing local branch, an unambiguous cached tracking ref, or fetches the named branch from the sole configured remote. Configure Worktree allows an explicit path, remote or new branch base when needed. No branch is silently created from main. A failed preparation blocks the script; preparation messages are included in the run log.
+If the requested branch has no worktree, ChatRun previews a preparation plan and creates the worktree only on Run. An existing local branch is reused. Otherwise ChatRun selects the explicit remote or base, the repository-local Git `checkout.defaultRemote` preference, `origin`, an unambiguous cached tracking ref, or the sole configured remote, in that order. A missing tracking ref triggers a targeted fetch of the requested branch, not a fetch of all branches. Forks with both `origin` and `upstream` work without manual preparation.
+
+Optional preparation headers, when the branch does not yet exist locally:
+
+```sh
+# Project: Demo
+# Branch: fix/feature
+# Remote: upstream
+
+git status --short
+```
+
+To explicitly create a new branch from an existing local or remote-tracking ref, use `# Base: main` or `# Base: origin/main` instead of Remote. Remote and Base are mutually exclusive and require Project and Branch. They do not change an existing local branch, worktree or upstream configuration. Base creation is blocked if a tracking ref for the requested branch already exists. For a different default remote in a specific repository, run `git config --local checkout.defaultRemote upstream` there; remove that setting with `git config --local --unset checkout.defaultRemote` to restore automatic selection.
+
+Configure Worktree allows an explicit path, remote or new branch base when needed. Multiple remotes without a clear default still require a choice. No branch is silently created from main, no automatic retry against another remote is attempted after a failed fetch, and preview never performs network or Git mutation. A failed preparation blocks the script; preparation messages are included in the run log.
 
 ### Run history
 
