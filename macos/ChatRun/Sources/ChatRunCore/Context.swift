@@ -379,7 +379,10 @@ public enum Context {
                 ["-C", project.root, "fetch", "--no-tags", "--no-recurse-submodules", "--", name, refspec],
                 timeout: 120, captureError: true, nonInteractiveGit: true)
             guard code == 0 else {
-                throw ShellSyntaxDiagnostic.fromZsh(String(decoding: diagnostics, as: UTF8.self))
+                let detail = String(decoding: diagnostics, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                throw ContextError("Git fetch failed. No new branch was guessed. " + String(detail.prefix(1000)))
+            }
+            remote = name
         }
         try checkCancellation()
         try log("Creating worktree: \(branch)")
@@ -515,9 +518,7 @@ public enum Context {
         defer { try? handle.close() }
         let (code, diagnostics) = try command("/bin/zsh", ["-f", "-n"], input: handle, captureError: true)
         if code != 0 {
-            let detail = String(decoding: diagnostics, as: UTF8.self)
-                .split(whereSeparator: \.isNewline).first.map { String($0.prefix(200)) } ?? "Invalid input."
-            throw ContextError("Shell syntax: " + detail)
+            throw ShellSyntaxDiagnostic.fromZsh(String(decoding: diagnostics, as: UTF8.self))
         }
     }
 
