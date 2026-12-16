@@ -57,7 +57,38 @@ Output highlights Git references and changes, build progress, test results and d
 
 Right-click the menu bar icon and choose **Typography** to configure the shared Input and Output font family, style, size, line height, character spacing and ligatures. The optional Victor Mono preset uses an installed SemiBold face, 18 pt and 115% line height; system monospaced remains the default. Dev and Stable keep independent preferences.
 
-If the requested branch has no worktree, ChatRun previews a preparation plan and creates the worktree only on Run. It uses an existing local branch, an unambiguous cached tracking ref, or fetches the named branch from the sole configured remote. Configure Worktree allows an explicit path, remote or new branch base when needed. No branch is silently created from main. A failed preparation blocks the script; preparation messages are included in the run log.
+If the requested branch has no worktree, ChatRun previews a preparation plan and creates the worktree only on Run. An existing local branch is reused. Otherwise ChatRun selects the explicit remote or base, the repository-local Git `checkout.defaultRemote` preference, `origin`, an unambiguous cached tracking ref, or the sole configured remote, in that order. A missing tracking ref triggers a targeted fetch of the requested branch, not a fetch of all branches. Forks with both `origin` and `upstream` work without manual preparation.
+
+Optional preparation headers, when the branch does not yet exist locally:
+
+```sh
+# Project: Demo
+# Branch: fix/feature
+# Remote: upstream
+
+git status --short
+```
+
+To explicitly create a new branch from an existing local or remote-tracking ref, use `# Base: main` or `# Base: origin/main` instead of Remote. Remote and Base are mutually exclusive and require Project and Branch. They do not change an existing local branch, worktree or upstream configuration. Base creation is blocked if a tracking ref for the requested branch already exists. For a different default remote in a specific repository, run `git config --local checkout.defaultRemote upstream` there; remove that setting with `git config --local --unset checkout.defaultRemote` to restore automatic selection.
+
+Configure Worktree allows an explicit path, remote or new branch base when needed. Multiple remotes without a clear default still require a choice. No branch is silently created from main, no automatic retry against another remote is attempted after a failed fetch, and preview never performs network or Git mutation. A failed preparation blocks the script; preparation messages are included in the run log.
+
+### Project directories
+
+Use the menu bar's **Registered Projects → Configure <project>…** to edit the registered repository path and optionally set an absolute worktrees directory (home-relative paths are supported). Existing registrations without this setting keep the legacy sibling layout.
+
+For example:
+
+```text
+~/Projects/ChatRun/
+├── chatrun/
+└── worktrees/
+    └── fix-context/
+```
+
+With the worktrees directory configured, newly prepared worktrees use the branch name with slashes replaced by hyphens, without repeating the repository name. A Worktree basename selects the name in that directory; an absolute Worktree path remains authoritative. Existing worktrees are discovered through Git regardless of their location. If the configured directory does not exist but its parent does, it is created only on Run, after successful fetch when needed. Preview and saving project settings are read-only with respect to the Git repository and worktrees.
+
+To relocate a project, stop active runs and other agents, move the primary checkout outside ChatRun, repair linked worktrees using `git worktree repair`, and use `git worktree move` for linked worktrees. Then explicitly update the repository and worktrees paths in Configure. ChatRun does not move or delete files or change old run records. Replay of an old absolute context fails closed after relocation; edit the saved command and resolve the new context before executing. Dev and Stable have independent registries.
 
 ### Run history
 

@@ -172,7 +172,123 @@ final class ContextTests: XCTestCase {
         XCTAssertFalse(try Context.branchOptions(project: project, branch: "absent").localExists)
         XCTAssertFalse(FileManager.default.fileExists(atPath: missingPlan.target.path))
         try git(["remote", "add", "other", origin.path])
+        XCTAssertEqual(try Context.planWorktree(project: project, headers: missing).source, .fetch("origin"))
+        try git(["remote", "rename", "origin", "fork"])
         XCTAssertThrowsError(try Context.planWorktree(project: project, headers: missing))
+        try git(["config", "--local", "checkout.defaultRemote", "fork"])
+        XCTAssertEqual(try Context.planWorktree(project: project, headers: missing).source, .fetch("fork"))
+    }
+
+    func testForkPreviewFetchesUncachedOriginBranchAndTracksIt() throws {
+        for name in ["origin", "upstream"] {
+            let remote = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: false)
+            try git(["init", "--bare"], in: remote)
+            try git(["remote", "add", name, remote.path])
+        }
+        try git(["push", "origin", "main:refs/heads/remote-feature"])
+        try git(["update-ref", "-d", "refs/remotes/origin/remote-feature"])
+        let project = try Context.register(name: "Demo", selected: primary.path)
+        let headers = try Headers.parse("# Project: Demo\n# Worktree: remote tree\n# Branch: remote-feature")
+        guard case .resolved(let target, let pending?) = Context.preview(
+            headers, projects: ["demo": project], chosen: nil, savedTarget: nil) else {
+            return XCTFail("Fork should offer automatic preparation")
+        }
+        XCTAssertEqual(pending.source, .fetch("origin"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+        XCTAssertTrue(try Context.availableTrackingRemotes(project: project, branch: "remote-feature").isEmpty)
+        XCTAssertFalse(try Context.branchOptions(project: project, branch: "remote-feature").localExists)
+
+        // Even a cached upstream ref must not override the default origin.
+        try git(["push", "upstream", "main:refs/heads/remote-feature"])
+        XCTAssertEqual(try Context.planWorktree(project: project, headers: headers).source, .fetch("origin"))
+        let override = try Headers.parse("# Project: Demo\n# Branch: remote-feature\n# Remote: upstream")
+        XCTAssertEqual(try Context.planWorktree(project: project, headers: override).source, .tracking("upstream"))
+        XCTAssertThrowsError(try Context.planWorktree(project: project, headers: override, source: .fetch("origin")))
+
+        XCTAssertEqual(try Context.prepareWorktree(pending, project: project, headers: headers), target)
+        try git(["config", "--get-regexp", "^branch\\.remote-feature\\.remote$", "^origin$"])
+        try git(["config", "--get-regexp", "^branch\\.remote-feature\\.merge$", "^refs/heads/remote-feature$"])
+        XCTAssertEqual(try Context.inspect(primary.path).branch, "main")
+    }
+
+    func testExplicitRemoteAndBaseAndPreferredRemote() throws {
+        try git(["remote", "add", "origin", primary.path])
+        try git(["remote", "add", "upstream", primary.path])
+        let project = try Context.register(name: "Demo", selected: primary.path)
+        let headers = try Headers.parse("# Project: Demo\n# Branch: new")
+        XCTAssertEqual(try Context.planWorktree(project: project, headers: headers).source, .fetch("origin"))
+        try git(["config", "--local", "checkout.defaultRemote", "upstream"])
+        XCTAssertEqual(try Context.planWorktree(project: project, headers: headers).source, .fetch("upstream"))
+        let remote = try Headers.parse("# Project: Demo\n# Branch: new\n# Remote: origin")
+        XCTAssertEqual(try Context.planWorktree(project: project, headers: remote).source, .fetch("origin"))
+        let unknown = try Headers.parse("# Project: Demo\n# Branch: new\n# Remote: unknown")
+        XCTAssertThrowsError(try Context.planWorktree(project: project, headers: unknown))
+        let base = try Headers.parse("# Project: Demo\n# Branch: new\n# Base: main")
+        let plan = try Context.planWorktree(project: project, headers: base)
+        XCTAssertEqual(plan.source, .base("refs/heads/main"))
+        XCTAssertThrowsError(try Context.planWorktree(project: project, headers: base, source: .fetch("origin")))
+        let unavailable = try Headers.parse("# Project: Demo\n# Branch: new\n# Base: missing")
+        XCTAssertThrowsError(try Context.planWorktree(project: project, headers: unavailable))
+        XCTAssertEqual(try Context.prepareWorktree(plan, project: project, headers: base).branch, "new")
+    }
+
+    func testConfiguredWorktreesDirectoryIsCreatedOnlyOnRun() throws {
+        try git(["branch", "fix/next"])
+        try git(["branch", "named"])
+        let project = try Context.register(name: "Demo", selected: primary.path)
+        let folder = root.appendingPathComponent("worktrees").path
+        let configured = try Context.configureProject(project, repository: primary.path, worktreesDirectory: folder)
+        let headers = try Headers.parse("# Project: Demo\n# Branch: fix/next")
+        let plan = try Context.planWorktree(project: configured, headers: headers)
+        XCTAssertEqual(plan.target.path, configured.worktreesDirectory! + "/fix-next")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder))
+        XCTAssertThrowsError(try Context.prepareWorktree(plan, project: configured, headers: headers, cancelled: { true }))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder))
+        XCTAssertEqual(try Context.prepareWorktree(plan, project: configured, headers: headers), plan.target)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder))
+        let named = try Headers.parse("# Project: Demo\n# Worktree: custom name\n# Branch: named")
+        XCTAssertEqual(try Context.planWorktree(project: configured, headers: named).target.path,
+                       configured.worktreesDirectory! + "/custom name")
+        let existing = try Headers.parse("# Project: Demo\n# Branch: feature")
+        XCTAssertEqual(try Context.resolve(existing, projects: ["demo": configured], chosen: nil).path,
+                       try Context.directory(linked.path))
+        XCTAssertThrowsError(try Context.configureProject(project, repository: primary.path,
+                                                          worktreesDirectory: primary.appendingPathComponent("nested").path))
+        let store = ProjectStore(directory: root.appendingPathComponent("settings"))
+        try store.save(["demo": configured])
+        XCTAssertEqual(try store.load(), ["demo": configured])
+    }
+
+    func testRelocateRegistrationAfterMovingRepository() throws {
+        let project = try Context.register(name: "Demo", selected: primary.path)
+        let registry = ["demo": project]
+        let headers = try Headers.parse("# Project: Demo\n# Branch: main")
+        let saved = try Context.resolve(headers, projects: registry, chosen: nil)
+        let moved = root.appendingPathComponent("relocated")
+        try FileManager.default.moveItem(at: primary, to: moved)
+        try git(["worktree", "repair", linked.path], in: moved)
+        let updated = try Context.configureProject(project, repository: moved.path, worktreesDirectory: nil)
+        XCTAssertEqual(updated.name, project.name)
+        XCTAssertEqual(updated.root, try Context.directory(moved.path))
+        XCTAssertEqual(try Context.resolve(headers, projects: ["demo": updated], chosen: nil).path, updated.root)
+        XCTAssertThrowsError(try Context.resolveSavedTarget(headers, projects: ["demo": updated], target: saved))
+        let feature = try Headers.parse("# Project: Demo\n# Branch: feature")
+        XCTAssertEqual(try Context.resolve(feature, projects: ["demo": updated], chosen: nil).path,
+                       try Context.directory(linked.path))
+    }
+
+    func testLegacyProjectDecodingAndDestination() throws {
+        let project = try Context.register(name: "Demo", selected: primary.path)
+        let data = try JSONSerialization.data(withJSONObject: ["name": project.name, "root": project.root,
+                                                               "common": project.common!])
+        let decoded = try JSONDecoder().decode(Project.self, from: data)
+        XCTAssertEqual(decoded, project)
+        XCTAssertNil(decoded.worktreesDirectory)
+        try git(["branch", "next"])
+        let headers = try Headers.parse("# Project: Demo\n# Branch: next")
+        XCTAssertEqual(try Context.planWorktree(project: decoded, headers: headers).target.path,
+                       try Context.directory(root.path) + "/primary-next")
     }
 
     func testCreateNewBranchFromBaseAndRemoteTrackingRef() throws {
