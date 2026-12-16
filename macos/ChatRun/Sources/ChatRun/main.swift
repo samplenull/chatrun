@@ -488,10 +488,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             let manage = NSMenuItem(title: "Registered Projects", action: nil, keyEquivalent: "")
             let aliases = NSMenu()
             for project in projects.values.sorted(by: { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) {
-                let alias = item("Forget " + project.name + "…", #selector(forgetProject(_:)))
-                alias.representedObject = Context.alias(project.name)
-                alias.toolTip = project.root
-                aliases.addItem(alias)
+                let key = Context.alias(project.name)
+                let settings = item("Configure " + project.name + "…", #selector(configureProject(_:)))
+                settings.representedObject = key
+                settings.toolTip = project.root
+                aliases.addItem(settings)
+                let forget = item("Forget " + project.name + "…", #selector(forgetProject(_:)))
+                forget.representedObject = key
+                aliases.addItem(forget)
             }
             manage.submenu = aliases
             menu.addItem(manage)
@@ -1260,16 +1264,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let panel = NSSavePanel()
         panel.title = "Plan Git Worktree"
         panel.prompt = "Choose Path"
-        panel.canCreateDirectories = false
-        let root = URL(fileURLWithPath: entry.root)
-        if let wanted = headers.worktree, wanted.hasPrefix("/") || wanted.hasPrefix("~/") {
-            let url = URL(fileURLWithPath: (wanted as NSString).expandingTildeInPath)
-            panel.directoryURL = url.deletingLastPathComponent()
-            panel.nameFieldStringValue = url.lastPathComponent
+        panel.canCreateDirectories = true
+        let suggested = URL(fileURLWithPath: Context.defaultWorktreeDestination(project: entry, headers: headers))
+        let parent = suggested.deletingLastPathComponent()
+        if FileManager.default.fileExists(atPath: parent.path) {
+            panel.directoryURL = parent
         } else {
-            panel.directoryURL = root.deletingLastPathComponent()
-            panel.nameFieldStringValue = headers.worktree ?? root.lastPathComponent + "-" + branch.replacingOccurrences(of: "/", with: "-")
+            panel.directoryURL = parent.deletingLastPathComponent()
         }
+        panel.nameFieldStringValue = suggested.lastPathComponent
         let token = revision
         let script = input.editor.string
         panel.beginSheetModal(for: window) { [weak self] response in
@@ -1356,6 +1359,65 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    @objc private func configureProject(_ sender: NSMenuItem) {
+        guard !running, !creating, !rawCopyInProgress, registryError == nil,
+              let key = sender.representedObject as? String, let project = projects[key] else { return }
+        showWorkspace()
+        guard let window = workspace, window.attachedSheet == nil else { return }
+
+        let alert = NSAlert()
+        alert.messageText = "Configure \(project.name)"
+        alert.informativeText = "Update the registered checkout after moving it, and optionally set a dedicated worktrees directory. No files are moved. Existing worktrees and saved runs retain their paths. Leave Worktrees directory empty for the legacy sibling layout."
+
+        let repository = NSTextField(string: project.root)
+        let worktrees = NSTextField(string: project.worktreesDirectory ?? "")
+        worktrees.placeholderString = "Optional absolute path (or ~/...)"
+        let fields = NSStackView(views: [
+            NSTextField(labelWithString: "Repository directory"), repository,
+            NSTextField(labelWithString: "Worktrees directory"), worktrees
+        ])
+        fields.orientation = .vertical
+        fields.alignment = .leading
+        fields.spacing = 7
+        fields.frame = NSRect(x: 0, y: 0, width: 480, height: 110)
+        for field in [repository, worktrees] {
+            field.widthAnchor.constraint(equalToConstant: 480).isActive = true
+        }
+        alert.accessoryView = fields
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = repository
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertFirstButtonReturn else { return }
+            let path = repository.stringValue
+            let worktreesPath = worktrees.stringValue
+            var registry = self.projects
+            self.setBusy(true)
+            let store = self.store
+            self.contextQueue.async {
+                let result = Result { () -> [String: Project] in
+                    registry[key] = try Context.configureProject(project, repository: path,
+                                                                 worktreesDirectory: worktreesPath)
+                    try store.save(registry)
+                    return registry
+                }
+                DispatchQueue.main.async {
+                    self.setBusy(false)
+                    switch result {
+                    case .success(let updated):
+                        self.projects = updated
+                        self.chosen = nil
+                        self.rebuildMenu()
+                        self.refreshContext()
+                    case .failure(let error):
+                        self.refreshContext()
+                        self.presentError(error)
                     }
                 }
             }
