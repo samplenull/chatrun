@@ -376,6 +376,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var target: Target?
     private var worktreePlan: Context.WorktreePlan?
     private var lastHeaders: Headers?
+    private var contextPreview: InputContextPreview?
+    private var scriptSyntaxError: String?
     private var pending: DispatchWorkItem?
     private var revision = 0
     private var creating = false
@@ -1096,7 +1098,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         completionFocus = false
         clipboardError = nil
         captured = true
-        refreshContext()
+        refreshContext(editing: true)
     }
 
     // Keep identity separate from transient validation and preparation messages.
@@ -1137,33 +1139,61 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                   detail: [warning, plan.summary + " on Run"].compactMap { $0 }.joined(separator: "\n"))
     }
 
-    private func refreshContext() {
+    private func refreshContext(editing: Bool = false) {
         pending?.cancel()
         revision += 1
         let token = revision
-        target = nil
-        worktreePlan = nil
-        historyHint = nil
-        updateActions()
-        chooseButton.isEnabled = false
-        createButton.isEnabled = false
-        chooseButton.isHidden = true
-        createButton.isHidden = true
-        guard captured, !creating, !running, inspection == nil else { return }
+        guard captured, !creating, !running, inspection == nil else {
+            invalidateContextPreview()
+            return
+        }
         let script = input.editor.string
         highlightScript(script)
-        if let clipboardError { setFooter(message: clipboardError); return }
-        guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            setFooter(message: "Input is empty."); return
+        if let clipboardError {
+            invalidateContextPreview()
+            setFooter(message: clipboardError)
+            return
         }
-        guard script.utf8.count <= 60 * 1024 else {
-            setFooter(message: "Input exceeds 60 KiB.", color: .systemOrange); return
+        guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            invalidateContextPreview()
+            setFooter(message: "Input is empty.")
+            return
+        }
+        guard script.utf8.count <= 60 * 1024, !script.contains("\0") else {
+            invalidateContextPreview()
+            setFooter(message: "Input exceeds 60 KiB or contains a NUL byte.", color: .systemOrange)
+            return
         }
         do {
             let headers = try Headers.parse(script)
             if headers.project != nil, let registryError {
-                setFooter(message: "Project registry unavailable: " + registryError, color: .systemRed); return
+                invalidateContextPreview()
+                setFooter(message: "Project registry unavailable: " + registryError, color: .systemRed)
+                return
             }
+
+            // Body edits reuse the resolved directory, branch and explicit worktree
+            // plan. Run still revalidates both the actual context and shell script.
+            if let cached = contextPreview, cached.isReusable(for: headers, editing: editing) {
+                historyHint = nil
+                // Keep the last syntax error visible and Run disabled until the
+                // new check succeeds. Otherwise keep Run available while editing.
+                // ShellRunner always validates the current script before execution.
+                updateActions()
+                let work = DispatchWorkItem { [weak self] in
+                    let syntaxError = Context.syntaxError(script)
+                    DispatchQueue.main.async {
+                        guard let self, self.revision == token, !self.creating,
+                              !self.running, self.inspection == nil else { return }
+                        self.applyContextPreview(cached, syntaxError: syntaxError, script: script)
+                    }
+                }
+                pending = work
+                contextQueue.asyncAfter(deadline: .now() + 0.5, execute: work)
+                return
+            }
+
+            invalidateContextPreview()
             if lastHeaders != headers { chosen = nil; replayTarget = nil }
             lastHeaders = headers
             let entry = headers.project.flatMap { projects[Context.alias($0)] }
@@ -1178,28 +1208,46 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 let resolution = Context.preview(headers, projects: registry, chosen: selected, savedTarget: savedTarget)
                 let syntaxError = Context.syntaxError(script)
                 let canPrepare = savedTarget == nil && entry?.common != nil && headers.branch != nil
+                let preview = InputContextPreview(headers: headers, resolution: resolution, canPrepare: canPrepare)
                 DispatchQueue.main.async {
-                    guard let self, self.revision == token, !self.creating else { return }
-                    self.applyContextPreview(resolution, syntaxError: syntaxError, canPrepare: canPrepare,
-                                             headers: headers, script: script)
+                    guard let self, self.revision == token, !self.creating,
+                          !self.running, self.inspection == nil else { return }
+                    self.applyContextPreview(preview, syntaxError: syntaxError, script: script)
                 }
             }
             pending = work
-            contextQueue.asyncAfter(deadline: .now() + 0.18, execute: work)
-        } catch { setFooter(message: error.localizedDescription, color: .systemRed) }
+            contextQueue.asyncAfter(deadline: .now() + (editing ? 0.5 : 0.18), execute: work)
+        } catch {
+            invalidateContextPreview()
+            setFooter(message: error.localizedDescription, color: .systemRed)
+        }
     }
 
-    private func applyContextPreview(_ resolution: Context.Preview, syntaxError: String?,
-                                     canPrepare: Bool, headers: Headers, script: String) {
-        switch resolution {
+    private func invalidateContextPreview() {
+        contextPreview = nil
+        scriptSyntaxError = nil
+        target = nil
+        worktreePlan = nil
+        historyHint = nil
+        chooseButton.isEnabled = false
+        createButton.isEnabled = false
+        updateActions()
+    }
+
+    private func applyContextPreview(_ preview: InputContextPreview, syntaxError: String?, script: String) {
+        contextPreview = preview
+        scriptSyntaxError = syntaxError
+        let headers = preview.headers
+        historyHint = nil
+        switch preview.resolution {
         case .resolved(let resolved, let plan):
+            target = resolved
+            worktreePlan = plan
+            createButton.isEnabled = plan != nil && syntaxError == nil
+            if headers.project != nil { chooseButton.isEnabled = false }
             if let syntaxError {
                 setFooter(project: headers.project, target: resolved, message: syntaxError, color: .systemRed)
             } else {
-                target = resolved
-                worktreePlan = plan
-                createButton.isEnabled = plan != nil
-                if headers.project != nil { chooseButton.isEnabled = false }
                 let fingerprint = RunRecord.fingerprint(script: script, target: resolved)
                 if let previous = records.first(where: { !$0.status.active && $0.fingerprint == fingerprint }) {
                     historyHint = lastRunDescription(previous)
@@ -1213,8 +1261,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 }
             }
         case .failed(let message):
+            target = nil
+            worktreePlan = nil
             let messages = [Context.formatWarning(script), message, syntaxError].compactMap { $0 }
-            createButton.isEnabled = syntaxError == nil && canPrepare
+            createButton.isEnabled = syntaxError == nil && preview.canPrepare
             setFooter(project: headers.project, message: messages.joined(separator: "  ·  "), color: .systemOrange)
         }
         updateActions()
@@ -1359,12 +1409,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                                     switch result {
                                     case .failure(let error): self.refreshContext(); self.presentError(error)
                                     case .success(let plan):
-                                        self.target = plan.target
-                                        self.worktreePlan = plan
-                                        self.createButton.isEnabled = true
-                                        self.chooseButton.isEnabled = false
-                                        self.setPlannedFooter(project: name, plan: plan, warning: Context.formatWarning(script))
-                                        self.updateActions()
+                                        self.applyContextPreview(InputContextPreview(
+                                            headers: headers, resolution: .resolved(plan.target, plan), canPrepare: true),
+                                            syntaxError: nil, script: script)
                                     }
                                 }
                             }
@@ -1556,7 +1603,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private var displayedRecord: RunRecord? { inspection ?? currentRecord }
     private var canRun: Bool {
-        (inspection != nil || (captured && target != nil)) && runner != nil && !running && !creating && !rawCopyInProgress
+        (inspection != nil || (captured && target != nil && scriptSyntaxError == nil)) &&
+            runner != nil && !running && !creating && !rawCopyInProgress
     }
 
     private func updateActions() {
@@ -2138,10 +2186,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         self.chosen = nil
                         self.replayTarget = nil
                         self.lastHeaders = nil
-                        self.target = nil
-                        self.worktreePlan = nil
-                        self.chooseButton.isEnabled = false
-                        self.createButton.isEnabled = false
+                        self.invalidateContextPreview()
                         self.setFooter(message: "Capture a shell snippet to begin.")
                     }
                     self.updateActions()
