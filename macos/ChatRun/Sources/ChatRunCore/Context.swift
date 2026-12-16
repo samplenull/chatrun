@@ -10,6 +10,14 @@ public struct Project: Codable, Equatable {
     public let name: String
     public let root: String
     public let common: String?
+    public let worktreesDirectory: String?
+
+    public init(name: String, root: String, common: String?, worktreesDirectory: String? = nil) {
+        self.name = name
+        self.root = root
+        self.common = common
+        self.worktreesDirectory = worktreesDirectory
+    }
 }
 
 public struct Target: Equatable, Codable {
@@ -147,6 +155,70 @@ public enum Context {
             return Project(name: name, root: primary.path, common: identity)
         }
         return Project(name: name, root: path, common: nil)
+    }
+
+    /// Explicit registry edit only. Re-register the primary checkout at its new
+    /// location; never move files, repair Git metadata, or rewrite saved runs here.
+    public static func configureProject(_ project: Project, repository: String,
+                                        worktreesDirectory: String?) throws -> Project {
+        let registered = try register(name: project.name, selected: repository)
+        let selected = worktreesDirectory?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let selected, !selected.isEmpty else { return registered }
+        guard registered.common != nil else {
+            throw ContextError("Worktrees directory requires a Git repository.")
+        }
+        let folder = try plannedDirectory(selected)
+        let parent = URL(fileURLWithPath: folder).deletingLastPathComponent().path
+        let inspected = FileManager.default.fileExists(atPath: folder) ? folder : parent
+        guard try common(inspected) == nil else {
+            throw ContextError("Choose a worktrees directory outside any Git checkout.")
+        }
+        return Project(name: registered.name, root: registered.root, common: registered.common,
+                       worktreesDirectory: folder)
+    }
+
+    // A single missing directory is permitted only when its parent already exists.
+    // Canonicalize the parent and reject dangling symlinks instead of following them.
+    private static func plannedDirectory(_ value: String) throws -> String {
+        let expanded = (value as NSString).expandingTildeInPath
+        guard expanded.hasPrefix("/") else { throw ContextError("Choose an absolute directory.") }
+        let url = URL(fileURLWithPath: expanded).standardizedFileURL
+        let fm = FileManager.default
+        if fm.fileExists(atPath: url.path) { return try directory(url.path) }
+        guard (try? fm.destinationOfSymbolicLink(atPath: url.path)) == nil else {
+            throw ContextError("Directory is an unavailable symbolic link.")
+        }
+        let parent = try directory(url.deletingLastPathComponent().path)
+        return URL(fileURLWithPath: parent).appendingPathComponent(url.lastPathComponent).path
+    }
+
+    private static func worktreeParent(_ value: String, project: Project) throws -> String {
+        if value == project.worktreesDirectory {
+            let path = try plannedDirectory(value)
+            guard path == value else { throw ContextError("Configured worktrees directory changed. Review project settings.") }
+            let inspected = FileManager.default.fileExists(atPath: path)
+                ? path : URL(fileURLWithPath: path).deletingLastPathComponent().path
+            guard try common(inspected) == nil else {
+                throw ContextError("Configured worktrees directory is inside a Git checkout.")
+            }
+            return path
+        }
+        return try directory(value)
+    }
+
+    public static func defaultWorktreeDestination(project: Project, headers: Headers) -> String {
+        let root = URL(fileURLWithPath: project.root)
+        let parent = project.worktreesDirectory.map { URL(fileURLWithPath: $0) }
+            ?? root.deletingLastPathComponent()
+        if let wanted = headers.worktree {
+            if wanted.hasPrefix("/") || wanted.hasPrefix("~/") {
+                return (wanted as NSString).expandingTildeInPath
+            }
+            return parent.appendingPathComponent(wanted).path
+        }
+        let branch = (headers.branch ?? "").replacingOccurrences(of: "/", with: "-")
+        let name = project.worktreesDirectory == nil ? root.lastPathComponent + "-" + branch : branch
+        return parent.appendingPathComponent(name).path
     }
 
     public static func inspect(_ path: String) throws -> Target {
@@ -303,28 +375,19 @@ public enum Context {
         guard !trees.contains(where: { $0.branch == branch }) else {
             throw ContextError("Branch already has a worktree. Resolve or edit the Worktree header.")
         }
-        let root = URL(fileURLWithPath: project.root)
-        let requested: String
-        if let wanted = headers.worktree {
-            if wanted.hasPrefix("/") || wanted.hasPrefix("~/") {
-                requested = (wanted as NSString).expandingTildeInPath
-            } else {
-                guard !wanted.contains("/"), wanted != ".", wanted != ".." else {
-                    throw ContextError("Worktree must be a directory name or absolute path.")
-                }
-                guard !trees.contains(where: { URL(fileURLWithPath: $0.path).lastPathComponent == wanted }) else {
-                    throw ContextError("A worktree with this name exists on another branch.")
-                }
-                requested = root.deletingLastPathComponent().appendingPathComponent(wanted).path
+        if let wanted = headers.worktree, !wanted.hasPrefix("/"), !wanted.hasPrefix("~/") {
+            guard !wanted.contains("/"), wanted != ".", wanted != ".." else {
+                throw ContextError("Worktree must be a directory name or absolute path.")
             }
-        } else {
-            requested = root.deletingLastPathComponent()
-                .appendingPathComponent(root.lastPathComponent + "-" + branch.replacingOccurrences(of: "/", with: "-")).path
+            guard !trees.contains(where: { URL(fileURLWithPath: $0.path).lastPathComponent == wanted }) else {
+                throw ContextError("A worktree with this name exists on another branch.")
+            }
         }
+        let requested = defaultWorktreeDestination(project: project, headers: headers)
         let expanded = ((destination ?? requested) as NSString).expandingTildeInPath
         guard expanded.hasPrefix("/") else { throw ContextError("Choose an absolute worktree path.") }
         let url = URL(fileURLWithPath: expanded).standardizedFileURL
-        let parent = try directory(url.deletingLastPathComponent().path)
+        let parent = try worktreeParent(url.deletingLastPathComponent().path, project: project)
         let path = URL(fileURLWithPath: parent).appendingPathComponent(url.lastPathComponent).path
         guard !FileManager.default.fileExists(atPath: path),
               (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) == nil else {
@@ -333,7 +396,7 @@ public enum Context {
         if let wanted = headers.worktree {
             if wanted.hasPrefix("/") || wanted.hasPrefix("~/") {
                 let wantedURL = URL(fileURLWithPath: requested).standardizedFileURL
-                let wantedParent = try directory(wantedURL.deletingLastPathComponent().path)
+                let wantedParent = try worktreeParent(wantedURL.deletingLastPathComponent().path, project: project)
                 guard URL(fileURLWithPath: wantedParent).appendingPathComponent(wantedURL.lastPathComponent).path == path else {
                     throw ContextError("Destination does not match the Worktree header.")
                 }
@@ -422,6 +485,16 @@ public enum Context {
                 throw ContextError("Git fetch failed. No new branch was guessed. " + String(detail.prefix(1000)))
             }
             remote = name
+        }
+        try checkCancellation()
+        let parent = URL(fileURLWithPath: plan.target.path).deletingLastPathComponent().path
+        if parent == project.worktreesDirectory {
+            _ = try worktreeParent(parent, project: project)
+            if !FileManager.default.fileExists(atPath: parent) {
+                try log("Creating worktrees directory: \(parent)")
+                try FileManager.default.createDirectory(atPath: parent, withIntermediateDirectories: false)
+            }
+            _ = try worktreeParent(parent, project: project)
         }
         try checkCancellation()
         try log("Creating worktree: \(branch)")
