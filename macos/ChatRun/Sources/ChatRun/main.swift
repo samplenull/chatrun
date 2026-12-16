@@ -361,7 +361,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var replayTarget: Target?
     private var elapsedTimer: Timer?
     private var completionFocus = false
-    private var captureFocus = CaptureRunFocus()
     private var launchTime: Date?
     private var modalDepth = 0
     private var rawCopyInProgress = false
@@ -378,6 +377,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var lastHeaders: Headers?
     private var contextPreview: InputContextPreview?
     private var scriptSyntaxError: String?
+    private var syntaxDiagnostic: ShellSyntaxDiagnostic?
     private var pending: DispatchWorkItem?
     private var revision = 0
     private var creating = false
@@ -400,6 +400,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        installEditingMenu()
         appearance = Appearance(rawValue: UserDefaults.standard.integer(forKey: "appearance")) ?? .system
         NSApp.appearance = appearance.value
         typography = WorkspaceTypography()
@@ -440,14 +441,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let preferred = saved.flatMap(Shortcut.init(rawValue:)) ?? (isDev ? .controlOptionCommandR : .optionCommandR)
         let result = hotKey.register(preferred)
         if result == noErr { shortcut = preferred }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, let window = self.workspace, event.window === window,
                   window.attachedSheet == nil, self.modalDepth == 0 else { return event }
-            // Intentional interaction takes precedence over asynchronous capture focus.
-            if event.type != .keyDown {
-                self.captureFocus.cancel()
-                return event
-            }
             if event.keyCode == 53 { self.dismiss(); return nil }
             let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
                 .intersection([.command, .shift, .control, .option])
@@ -464,18 +460,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     self.runCommand(nil)
                     return nil
                 }
-                if mods.isEmpty {
-                    switch self.captureFocus.returnAction(responder: self.captureResponder(window), canRun: self.canRun) {
-                    case .run:
-                        self.runCommand(nil)
-                        return nil
-                    case .blocked:
-                        NSSound.beep()
-                        return nil
-                    case .forward:
-                        break
-                    }
-                }
                 if mods.isEmpty, self.copyButton.isEnabled,
                     window.firstResponder === self.copyButton
                         || (self.completionFocus && window.firstResponder !== self.input.editor)
@@ -484,13 +468,43 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     return nil
                 }
             }
-            self.captureFocus.cancel()
             return event
         }
         rebuildMenu()
         if result != noErr {
             reportHotKeyFailure(preferred, status: result)
         }
+    }
+
+    // Native responder-chain shortcuts for the programmatic accessory app.
+    private func installEditingMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem(title: appTitle, action: nil, keyEquivalent: "")
+        let appMenu = NSMenu(title: appTitle)
+        let quitItem = NSMenuItem(title: "Quit " + appTitle, action: #selector(quit(_:)), keyEquivalent: "q")
+        quitItem.target = self
+        appMenu.addItem(quitItem)
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        let edit = NSMenu(title: "Edit")
+        for (title, action, key) in [
+            ("Undo", "undo:", "z"),
+            ("Redo", "redo:", "z"),
+            ("Cut", "cut:", "x"),
+            ("Copy", "copy:", "c"),
+            ("Paste", "paste:", "v"),
+            ("Select All", "selectAll:", "a")
+        ] {
+            let item = NSMenuItem(title: title, action: NSSelectorFromString(action), keyEquivalent: key)
+            item.target = nil
+            item.keyEquivalentModifierMask = title == "Redo" ? [.command, .shift] : [.command]
+            if title == "Cut" || title == "Select All" { edit.addItem(.separator()) }
+            edit.addItem(item)
+        }
+        editItem.submenu = edit
+        main.addItem(editItem)
+        NSApp.mainMenu = main
     }
 
     private func rebuildMenu() {
@@ -1004,7 +1018,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         if completionFocus && copyButton.isEnabled { focusCopyAction() }
-        else if captureFocus.isRequested { focusCapturedRunIfReady() }
         else if !running { window.makeFirstResponder(input.editor) }
         renderCurrentOutput()
         updateElapsedTimer()
@@ -1027,7 +1040,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             NSSound.beep()
             return
         }
-        populate(snapshot, preferRun: true)
+        populate(snapshot)
     }
 
     #if !BASELINE_WORKSPACE
@@ -1060,8 +1073,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     func windowDidChangeOcclusionState(_ notification: Notification) { updateElapsedTimer() }
     #endif
 
-    private func populate(_ snapshot: String?, preferRun: Bool = false) {
-        captureFocus.cancel()
+    private func populate(_ snapshot: String?) {
         showWorkspace()
         clipboardError = snapshot == nil ? "Clipboard has no readable text." : nil
         input.editor.string = snapshot ?? ""
@@ -1078,22 +1090,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         chosen = nil
         replayTarget = nil
         lastHeaders = nil
-        // Context resolution is asynchronous: do not focus a disabled Run button,
-        // and do not leave Return editing a newly captured clipboard snippet.
-        if preferRun, snapshot?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
-            captureFocus.request()
-            workspace?.makeFirstResponder(nil)
-        } else {
-            workspace?.makeFirstResponder(input.editor)
-        }
         refreshContext()
+        workspace?.makeFirstResponder(input.editor)
     }
 
     @objc private func resume(_ sender: Any?) { showWorkspace() }
 
     func textDidChange(_ notification: Notification) {
         guard !running, !creating, inspection == nil else { return }
-        captureFocus.cancel()
         if currentRecord != nil { clearResult() }
         completionFocus = false
         clipboardError = nil
@@ -1148,6 +1152,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             return
         }
         let script = input.editor.string
+        syntaxDiagnostic = nil
         highlightScript(script)
         if let clipboardError {
             invalidateContextPreview()
@@ -1181,7 +1186,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 // ShellRunner always validates the current script before execution.
                 updateActions()
                 let work = DispatchWorkItem { [weak self] in
-                    let syntaxError = Context.syntaxError(script)
+                    let syntaxError = Context.syntaxDiagnostic(script)
                     DispatchQueue.main.async {
                         guard let self, self.revision == token, !self.creating,
                               !self.running, self.inspection == nil else { return }
@@ -1206,7 +1211,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             let savedTarget = replayTarget
             let work = DispatchWorkItem { [weak self] in
                 let resolution = Context.preview(headers, projects: registry, chosen: selected, savedTarget: savedTarget)
-                let syntaxError = Context.syntaxError(script)
+                let syntaxError = Context.syntaxDiagnostic(script)
                 let canPrepare = savedTarget == nil && entry?.common != nil && headers.branch != nil
                 let preview = InputContextPreview(headers: headers, resolution: resolution, canPrepare: canPrepare)
                 DispatchQueue.main.async {
@@ -1226,6 +1231,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private func invalidateContextPreview() {
         contextPreview = nil
         scriptSyntaxError = nil
+        syntaxDiagnostic = nil
+        underlineSyntaxError(in: input.editor.string)
         target = nil
         worktreePlan = nil
         historyHint = nil
@@ -1234,9 +1241,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         updateActions()
     }
 
-    private func applyContextPreview(_ preview: InputContextPreview, syntaxError: String?, script: String) {
+    private func applyContextPreview(_ preview: InputContextPreview, syntaxError diagnostic: ShellSyntaxDiagnostic?, script: String) {
         contextPreview = preview
+        syntaxDiagnostic = diagnostic
+        let syntaxError = diagnostic?.message
         scriptSyntaxError = syntaxError
+        underlineSyntaxError(in: script)
         let headers = preview.headers
         historyHint = nil
         switch preview.resolution {
@@ -1280,6 +1290,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             layout.addTemporaryAttribute(.foregroundColor, value: SyntaxPalette.color(token.kind),
                                          forCharacterRange: token.range)
         }
+        underlineSyntaxError(in: script)
+    }
+
+    private func underlineSyntaxError(in script: String) {
+        guard let layout = input.editor.layoutManager else { return }
+        let whole = NSRange(location: 0, length: (script as NSString).length)
+        guard whole.length > 0 else { return }
+        layout.removeTemporaryAttribute(.underlineStyle, forCharacterRange: whole)
+        layout.removeTemporaryAttribute(.underlineColor, forCharacterRange: whole)
+        guard let range = syntaxDiagnostic?.lineRange(in: script) else { return }
+        layout.addTemporaryAttributes([
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .underlineColor: NSColor.systemRed
+        ], forCharacterRange: range)
     }
 
     @objc private func chooseFolder(_ sender: Any?) {
@@ -1650,22 +1674,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                       message: "Run storage unavailable: " + runStoreError, color: .systemRed)
         }
         updateStatus()
-        focusCapturedRunIfReady()
-    }
-
-    private func captureResponder(_ window: NSWindow) -> CaptureRunFocus.Responder {
-        if window.firstResponder === runButton { return .run }
-        if window.firstResponder == nil || window.firstResponder === window { return .neutral }
-        return .other
-    }
-
-    private func focusCapturedRunIfReady() {
-        guard let window = workspace, window.isVisible, window.isKeyWindow,
-              window.attachedSheet == nil, modalDepth == 0,
-              captureFocus.shouldFocus(responder: captureResponder(window), canRun: canRun) else { return }
-        // On systems where buttons cannot become first responder, keep the
-        // neutral responder; the explicit Return handler is the fallback.
-        if !window.makeFirstResponder(runButton) { window.makeFirstResponder(nil) }
     }
 
     private var replacesUnsavedDraft: Bool {
@@ -1718,7 +1726,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     @objc private func runCommand(_ sender: Any?) {
         guard canRun, let runner, let expected = inspection?.target ?? target, let window = workspace,
               window.attachedSheet == nil else { return }
-        captureFocus.cancel()
         let script = input.editor.string
         let saved = inspection
         let preparation = saved == nil ? worktreePlan : nil
@@ -2117,6 +2124,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     self.inspectionTruncated = truncated
                     self.rebuildHistory()
                     self.input.editor.string = script
+                    self.syntaxDiagnostic = nil
                     self.typography.apply(to: self.input.editor)
                     self.highlightScript(script)
                     self.setBusy(false)
@@ -2234,7 +2242,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func dismiss() {
         guard workspace?.attachedSheet == nil, modalDepth == 0 else { return }
-        captureFocus.cancel()
         workspace?.orderOut(nil)
         updateElapsedTimer()
         if let previousApp, !previousApp.isTerminated {
@@ -2245,12 +2252,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { dismiss(); return false }
 
-    func windowDidBecomeKey(_ notification: Notification) { focusCapturedRunIfReady() }
-
-    func windowDidResignKey(_ notification: Notification) {
-        captureFocus.cancel()
-        hideAfterFocusLoss()
-    }
+    func windowDidResignKey(_ notification: Notification) { hideAfterFocusLoss() }
 
     func applicationDidResignActive(_ notification: Notification) { hideAfterFocusLoss() }
 

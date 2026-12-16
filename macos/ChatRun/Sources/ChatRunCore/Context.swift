@@ -219,11 +219,17 @@ public enum Context {
     }
 
     public static func syntaxError(_ script: String) -> String? {
+        syntaxDiagnostic(script)?.message
+    }
+
+    public static func syntaxDiagnostic(_ script: String) -> ShellSyntaxDiagnostic? {
         do {
             try validateScript(script)
             return nil
+        } catch let diagnostic as ShellSyntaxDiagnostic {
+            return diagnostic
         } catch {
-            return error.localizedDescription
+            return ShellSyntaxDiagnostic(message: error.localizedDescription, line: nil)
         }
     }
 
@@ -373,10 +379,7 @@ public enum Context {
                 ["-C", project.root, "fetch", "--no-tags", "--no-recurse-submodules", "--", name, refspec],
                 timeout: 120, captureError: true, nonInteractiveGit: true)
             guard code == 0 else {
-                let detail = String(decoding: diagnostics, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                throw ContextError("Git fetch failed. No new branch was guessed. " + String(detail.prefix(1000)))
-            }
-            remote = name
+                throw ShellSyntaxDiagnostic.fromZsh(String(decoding: diagnostics, as: UTF8.self))
         }
         try checkCancellation()
         try log("Creating worktree: \(branch)")
