@@ -267,7 +267,7 @@ public enum Context {
     }
 
     private static func preferredRemote(project: Project, remotes: [String]) throws -> String? {
-        let (code, raw) = try git(project.root, ["config", "--get", "checkout.defaultRemote"])
+        let (code, raw) = try git(project.root, ["config", "--local", "--get", "checkout.defaultRemote"])
         if code == 0 {
             let name = raw.hasSuffix("\n") ? String(raw.dropLast()) : raw
             guard remotes.contains(name) else {
