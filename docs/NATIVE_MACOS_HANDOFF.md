@@ -1,6 +1,6 @@
 # ChatRun — native macOS handoff
 
-Status: agreed product direction, 12 December 2026. Native implementation has not yet started.
+Historical design handoff, 12 December 2026. Native implementation is now the maintained application; the Alfred prototype has been retired from the working tree. Historical references below describe the original migration, not current build or maintenance requirements. See [current development notes](NATIVE_MACOS_DEV.md).
 
 ## Baseline and scope
 

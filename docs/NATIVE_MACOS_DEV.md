@@ -1,6 +1,6 @@
 # Native macOS development
 
-The Alfred v0.1.8 prototype remains unchanged. The native package is under
+The maintained application is the native package under
 `macos/ChatRun`; see [handoff](NATIVE_MACOS_HANDOFF.md) for the product contract.
 Native 0.5.0 supports separate Dev and Stable installations. The Stable build is intended for local use; complete the acceptance checks on the target Mac before relying on it for critical commands.
 
@@ -24,9 +24,25 @@ preferences and Application Support directory. Install it from main with
 run history are not automatically migrated from Dev. Quit Dev before launching
 Stable if both use the same hotkey.
 
-**Update an installed ChatRun bundle through Alfred or Terminal, not through
+**Update an installed ChatRun bundle through Terminal or the other ChatRun variant, not through
 an active command in that same bundle.** The app vetoes termination while a run is active,
 including attempts by its own installer.
+
+## Test workflow
+
+Use the existing Swift package; no separate test harness is needed.
+
+- Quick feedback for changes to parsing, output, highlighting and input policy:
+  `swift test --package-path macos/ChatRun --skip 'ContextTests|ShellRunnerTests'`.
+- Full regression check: `swift test --package-path macos/ChatRun --parallel --num-workers 4`.
+  ContextTests and ShellRunnerTests use independent temporary fixtures and real
+  subprocesses. The ordinary unfiltered `swift test --package-path macos/ChatRun`
+  remains available for serial diagnosis.
+- Run the full suite before merging. A successful full suite does not verify
+  AppKit keyboard behavior; use Dev for a focused manual smoke test.
+- Pull-request CI runs the full suite and compiles Release (without packaging).
+  Main and manual CI also verify signed Dev and Stable bundles. Superseded
+  runs for the same PR/ref are cancelled.
 
 ## Workflow
 
@@ -156,7 +172,7 @@ secrets; review before sharing. No automatic clipboard overwrite or execution.
    resumes it. Check Effects off/on, persistence after relaunch and Reduce Motion.
 6. Check both monitors, light/dark, font sizes, floating focus behavior,
    primary buttons and workspace layout on the installed macOS, idle CPU/wakeups and permission stability.
-7. Reinstall from Alfred/Terminal. Compare designated requirements locally:
+7. Reinstall from Terminal or the other ChatRun variant. Compare designated requirements locally:
    codesign -d -r- ~/Applications/ChatRunDev.app
    codesign --verify --strict ~/Applications/ChatRunDev.app
 
