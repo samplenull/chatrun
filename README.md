@@ -69,6 +69,23 @@ To explicitly create a new branch from an existing local or remote-tracking ref,
 
 Configure Worktree allows an explicit path, remote or new branch base when needed. Multiple remotes without a clear default still require a choice. No branch is silently created from main, no automatic retry against another remote is attempted after a failed fetch, and preview never performs network or Git mutation. A failed preparation blocks the script; preparation messages are included in the run log.
 
+### Project directories
+
+Use the menu bar's **Registered Projects → Configure <project>…** to edit the registered repository path and optionally set an absolute worktrees directory (home-relative paths are supported). Existing registrations without this setting keep the legacy sibling layout.
+
+For example:
+
+```text
+~/Projects/ChatRun/
+├── chatrun/
+└── worktrees/
+    └── fix-context/
+```
+
+With the worktrees directory configured, newly prepared worktrees use the branch name with slashes replaced by hyphens, without repeating the repository name. A Worktree basename selects the name in that directory; an absolute Worktree path remains authoritative. Existing worktrees are discovered through Git regardless of their location. If the configured directory does not exist but its parent does, it is created only on Run, after successful fetch when needed. Preview and saving project settings are read-only with respect to the Git repository and worktrees.
+
+To relocate a project, stop active runs and other agents, move the primary checkout outside ChatRun, repair linked worktrees using `git worktree repair`, and use `git worktree move` for linked worktrees. Then explicitly update the repository and worktrees paths in Configure. ChatRun does not move or delete files or change old run records. Replay of an old absolute context fails closed after relocation; edit the saved command and resolve the new context before executing. Dev and Stable have independent registries.
+
 ### Run history
 
 Saved runs remain immutable. **Run Again** runs the saved script in its original directory and Git context after revalidation; a changed or unavailable target blocks replay. **Edit & Run** loads the saved script into editable Input without executing it, preserving the saved context until you explicitly change the headers or choose a folder. Replacing unsaved input requires confirmation. Every execution creates a new history entry.
