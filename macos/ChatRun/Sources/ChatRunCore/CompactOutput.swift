@@ -77,20 +77,23 @@ public struct CompactOutput: Sendable {
 }
 
 private enum Kind {
-    case problem, warning, outcome, progress, other
+    case problem, warning, outcome, progress, acknowledgement, other
 
     // Diagnose before suppressing progress. A build phase and the enclosing
     // script can have different outcomes, so these matches never set run status.
     private static let outcomePattern = try! NSRegularExpression(pattern:
-        #"(?i)^\s*(?:\*\* |[✔✘] Test run |Executed \d+ tests?|Tests?:|Test session results|Build (?:complete|succeeded)|(?:Installed|Built|Signing|Version|Git):|Fast-forward|Already up to date|HEAD is now at|Preparing worktree|\[[^]]+ [0-9a-f]{7,64}\]|[0-9a-f]{7,64}\.\.[0-9a-f]{7,64}\s+.* -> |Transaction rolled back|Recovered after |Migrating:|Dockerfile:)|\b\d+ (?:tests? passed|passed|warnings?|errors?)\b"#)
+        #"(?i)^\s*(?:\*\* |[✔✘] Test run |Executed \d+ tests?|Tests?:|Test session results|Build (?:complete|succeeded)|(?:Installed|Built|Signing|Version|Git):|\d+ files? changed\b|Fast-forward|Already up to date|HEAD is now at|Preparing worktree|\[[^]]+ [0-9a-f]{7,64}\]|[0-9a-f]{7,64}\.\.[0-9a-f]{7,64}\s+.* -> |Transaction rolled back|Recovered after |Migrating:|Dockerfile:)|\b\d+ (?:tests? passed|passed|warnings?|errors?)\b"#)
     private static let progressPattern = try! NSRegularExpression(pattern:
-        #"^(?:\[\s*\d+\s*[/／]\s*\d+\s*\](?: Compiling (?:module \d+|[\w./-]+\.swift)| [\w.-]+-product)?|\[Planning deferred tasks\]|Test Case '.+' (?:started\.|passed \([0-9.,]+ seconds\)\.))$"#)
+        #"^(?:\[\s*\d+\s*[/／]\s*\d+\s*\](?: Compiling (?:module \d+|[\w./-]+\.swift)| [\w.-]+)?|\[Planning deferred tasks\]|Test Case '.+' (?:started\.|passed \([0-9.,]+ seconds\)\.)|test_\w+ \([^()\r\n]+\) \.\.\. ok)$"#)
 
     init(_ text: String) {
         let range = NSRange(location: 0, length: text.utf16.count)
         let diagnostic = OutputHighlight.diagnosticRole(text)
         if diagnostic == .error { self = .problem }
         else if diagnostic == .warning { self = .warning }
+        // Lower-case acknowledgements are often detached test completions.
+        // Keep upper-case OK as a possible final summary; never demote diagnostics.
+        else if text.trimmingCharacters(in: .whitespaces) == "ok" { self = .acknowledgement }
         else if Self.progressPattern.firstMatch(in: text, range: range) != nil { self = .progress }
         else if OutputHighlight.milestoneRole(text) != nil || Self.outcomePattern.firstMatch(in: text, range: range) != nil { self = .outcome }
         else { self = .other }
@@ -220,17 +223,20 @@ private struct Sample {
     private var firstBytes = 0
     private var recentBytes = 0
     private var lastID = 0
+    private let limit: Int
+
+    init(limit: Int = 8192) { self.limit = limit }
 
     mutating func add(_ row: Row) {
         guard row.id > lastID else { return }
         lastID = row.id
-        if firstBytes < 8192 {
+        if firstBytes < limit {
             first.append(row)
             firstBytes += row.cost
         } else {
             recent.append(row)
             recentBytes += row.cost
-            while recentBytes > 8192 && recent.count > 1 {
+            while recentBytes > limit && recent.count > 1 {
                 recentBytes -= recent.removeFirst().cost
             }
         }
@@ -247,6 +253,11 @@ private struct Excerpt {
     private var diagnostics = Sample()
     private var warnings = Sample()
     private var outcomes = Sample()
+    // Separate bounded budgets stop routine test summaries and explicit
+    // user-defined sections from competing with final outcomes.
+    private var suiteOutcomes = Sample(limit: 768)
+    private var sections = Sample(limit: 4096)
+    private var sectionRemaining = 0
     private var crashEvidence = Sample()
     private var following = 0
     private var inCompilerCrash = false
@@ -275,8 +286,59 @@ private struct Excerpt {
 
     private func usefulContext(_ row: Row, diagnostic: Bool = false) -> Bool {
         if row.kind == .problem || row.kind == .warning || row.kind == .outcome { return true }
+        if row.kind == .acknowledgement { return false }
+        if row.kind == .progress { return diagnostic }
         if diagnostic, row.text.hasPrefix("SwiftCompile "), row.text.utf8.count < 1024 { return true }
         return Self.contextNoise.firstMatch(in: row.text, range: NSRange(location: 0, length: row.text.utf16.count)) == nil
+    }
+
+    private mutating func collectSection(_ row: Row) {
+        let text = row.text.trimmingCharacters(in: .whitespaces)
+        if text.hasPrefix("==="), text.hasSuffix("==="),
+           text.dropFirst(3).dropLast(3).contains(where: { $0.isLetter || $0.isNumber }) {
+            sections.add(row)
+            sectionRemaining = 16
+        } else if sectionRemaining > 0 {
+            // A heading owns a short contiguous block, not the next build/test phase.
+            if row.kind == .acknowledgement && sectionRemaining == 16 {
+                sections.add(row)
+                sectionRemaining = 0
+            } else if text.isEmpty || row.kind == .progress || row.kind == .acknowledgement
+                || text.hasPrefix("Test Suite ") || text.hasPrefix("Test Case ")
+                || (text.hasPrefix("test_") && text.contains(" ... ")) {
+                sectionRemaining = 0
+            } else {
+                sections.add(row)
+                sectionRemaining -= 1
+            }
+        }
+    }
+
+    private mutating func collectOutcome(_ row: Row) {
+        if row.kind == .outcome {
+            let trimmed = row.text.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("Executed "), trimmed.contains("with 0 failures"),
+               let previous = tail.last, previous.end + 1 == row.id,
+               previous.text.hasPrefix("Test Suite '"), previous.text.contains("' passed at ") {
+                // Preserve the suite name with its count. Outer/bundle totals
+                // matter more than the many nested successful suite summaries.
+                if previous.text.hasPrefix("Test Suite 'All tests'")
+                    || previous.text.contains(".xctest' passed at ") {
+                    outcomes.add(previous)
+                    outcomes.add(row)
+                } else {
+                    suiteOutcomes.add(previous)
+                    suiteOutcomes.add(row)
+                }
+            } else {
+                outcomes.add(row)
+            }
+            if trimmed == "App installed:" { outcomeContext = 7 }
+            else if trimmed.hasPrefix("Test session results") { outcomeContext = 2 }
+        } else if outcomeContext > 0 {
+            outcomes.add(row)
+            outcomeContext -= 1
+        }
     }
 
     mutating func add(_ row: Row) {
@@ -286,32 +348,28 @@ private struct Excerpt {
             else { folded.append(row) }
         }
         collectCrashEvidence(row)
+        collectSection(row)
+        let closesDiagnostic = row.kind == .acknowledgement && tail.last.map {
+            $0.end + 1 == row.id && ($0.kind == .problem || $0.kind == .warning)
+        } == true
         if head.count < 3 { head.append(row) }
         if row.kind == .problem {
             for previous in tail.suffix(5) where usefulContext(previous, diagnostic: true) { diagnostics.add(previous) }
             following = 10
         }
         if following > 0 {
-            if usefulContext(row) { diagnostics.add(row) }
+            if usefulContext(row) || closesDiagnostic { diagnostics.add(row) }
             following -= 1
         }
         if row.kind == .warning {
-            for previous in tail.suffix(2) where usefulContext(previous) { warnings.add(previous) }
+            for previous in tail.suffix(2) where usefulContext(previous, diagnostic: true) { warnings.add(previous) }
             warningContext = 16
         }
         if warningContext > 0 {
-            if usefulContext(row) { warnings.add(row) }
+            if usefulContext(row) || closesDiagnostic { warnings.add(row) }
             warningContext -= 1
         }
-        if row.kind == .outcome {
-            outcomes.add(row)
-            let trimmed = row.text.trimmingCharacters(in: .whitespaces)
-            if trimmed == "App installed:" { outcomeContext = 7 }
-            else if trimmed.hasPrefix("Test session results") { outcomeContext = 2 }
-        } else if outcomeContext > 0 {
-            outcomes.add(row)
-            outcomeContext -= 1
-        }
+        collectOutcome(row)
         tail.append(row)
         if tail.count > 12 { tail.removeFirst() }
     }
@@ -320,8 +378,19 @@ private struct Excerpt {
         var rows = folded
         if isExcerpt {
             var selected = [Int: Row]()
-            for row in head + diagnostics.rows + warnings.rows + outcomes.rows + crashEvidence.rows + tail { selected[row.id] = row }
-            rows = selected.values.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.sorted { $0.id < $1.id }
+            for row in head + diagnostics.rows + warnings.rows + outcomes.rows + suiteOutcomes.rows + sections.rows + crashEvidence.rows + tail {
+                selected[row.id] = row
+            }
+            let ordered = selected.values.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.sorted { $0.id < $1.id }
+            // Do not emit orphan acknowledgements from sampled context or tail.
+            // An explicit section or the actual final row may still use "ok" meaningfully.
+            let sectionIDs = Set(sections.rows.map(\.id))
+            rows = ordered.enumerated().compactMap { index, row in
+                guard row.kind == .acknowledgement, row.end != total, !sectionIDs.contains(row.id) else { return row }
+                guard index > 0 else { return nil }
+                let previous = ordered[index - 1]
+                return previous.end + 1 == row.id && (previous.kind == .problem || previous.kind == .warning) ? row : nil
+            }
         }
         var body = [String]()
         for row in rows {
