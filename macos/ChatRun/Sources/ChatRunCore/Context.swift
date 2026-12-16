@@ -266,6 +266,29 @@ public enum Context {
         return names.split(separator: "\n").map(String.init).sorted()
     }
 
+    private static func preferredRemote(project: Project, remotes: [String]) throws -> String? {
+        let (code, raw) = try git(project.root, ["config", "--get", "checkout.defaultRemote"])
+        if code == 0 {
+            let name = raw.hasSuffix("\n") ? String(raw.dropLast()) : raw
+            guard remotes.contains(name) else {
+                throw ContextError("Configured checkout.defaultRemote is unavailable: \(name). Choose a remote.")
+            }
+            return name
+        }
+        guard code == 1 else { throw ContextError("Cannot read checkout.defaultRemote.") }
+        return remotes.contains("origin") ? "origin" : nil
+    }
+
+    private static func explicitBase(_ name: String, options: BranchOptions) throws -> String {
+        let matches = options.bases.filter { ref in
+            ref == name || ref == "refs/heads/" + name || ref == "refs/remotes/" + name
+        }
+        guard matches.count == 1, let ref = matches.first else {
+            throw ContextError("Base must identify exactly one existing local or remote-tracking branch: \(name).")
+        }
+        return ref
+    }
+
     // Preview only: inspect refs and paths, never fetch, checkout, or create a directory.
     public static func planWorktree(project: Project, headers: Headers,
                                     destination: String? = nil,
@@ -320,11 +343,34 @@ public enum Context {
         }
 
         let remotes = try configuredRemotes(project: project)
+        func remoteSource(_ name: String) -> WorktreePlan.Source {
+            options.remotes.contains(name) ? .tracking(name) : .fetch(name)
+        }
         let selected: WorktreePlan.Source
-        if let source { selected = source }
-        else if options.localExists { selected = .local }
-        else if options.remotes.count == 1 { selected = .tracking(options.remotes[0]) }
-        else if options.remotes.isEmpty, remotes.count == 1 { selected = .fetch(remotes[0]) }
+        if options.localExists {
+            selected = source ?? .local
+        } else if let name = headers.remote {
+            guard remotes.contains(name), !name.hasPrefix("-") else {
+                throw ContextError("Requested remote is unavailable: \(name).")
+            }
+            // Revalidate an approved fetch even if its tracking ref appeared since preview.
+            if let source {
+                guard source == .fetch(name) || source == .tracking(name) else {
+                    throw ContextError("Plan does not match the Remote header.")
+                }
+                selected = source
+            } else { selected = remoteSource(name) }
+        } else if let name = headers.base {
+            let ref = try explicitBase(name, options: options)
+            guard source == nil || source == .base(ref) else {
+                throw ContextError("Plan does not match the Base header.")
+            }
+            selected = .base(ref)
+        } else if let source { selected = source }
+        else if let remote = try preferredRemote(project: project, remotes: remotes) {
+            selected = remoteSource(remote)
+        } else if options.remotes.count == 1 { selected = .tracking(options.remotes[0]) }
+        else if remotes.count == 1 { selected = remoteSource(remotes[0]) }
         else { throw ContextError("Choose a remote or an explicit base branch to prepare this worktree.") }
         switch selected {
         case .local:
@@ -332,8 +378,7 @@ public enum Context {
         case .tracking(let remote):
             guard !options.localExists, options.remotes.contains(remote) else { throw ContextError("Tracking branch plan changed.") }
         case .fetch(let remote):
-            guard !options.localExists, remotes.contains(remote), !remote.hasPrefix("-"),
-                  options.remotes.isEmpty || options.remotes.contains(remote) else {
+            guard !options.localExists, remotes.contains(remote), !remote.hasPrefix("-") else {
                 throw ContextError("Remote branch plan changed.")
             }
         case .base(let ref):
