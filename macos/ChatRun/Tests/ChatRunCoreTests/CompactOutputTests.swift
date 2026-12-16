@@ -268,6 +268,77 @@ final class CompactOutputTests: XCTestCase {
         XCTAssertTrue(result.contains("Executed 8 tests, with 0 failures"))
     }
 
+    func testMixedSuccessfulRunKeepsSectionsAndFinalOutcomesWithoutOrphanOKs() throws {
+        // Sanitized reproduction of a long mixed Python/Swift test and install log.
+        let section = [
+            "From example/repository",
+            "Fast-forward",
+            "30 files changed, 279 insertions(+), 1420 deletions(-)",
+            "=== Remaining non-English text ===",
+            "   3 | docs/Guide.md",
+            "   2 | Sources/Search.swift",
+            "   1 | Tests/IntegrationTests.swift",
+            "  24 | Tests/StorageTests.swift"
+        ]
+        var lines = section
+        for i in 0..<350 {
+            lines += ["test_case_\(i) (sample.SampleTests.test_case_\(i)) ... routine work \(i % 3)", "ok"]
+        }
+        lines += [
+            "test_resource (sample.SampleTests.test_resource) ... ResourceWarning: unclosed database",
+            "ResourceWarning: Enable tracemalloc to get the object allocation traceback",
+            "ok",
+            "test_rejected_option (sample.SampleTests.test_rejected_option) ... usage: example",
+            "example: error: conflicting arguments",
+            "ok",
+            "Ran 352 tests in 22.820s",
+            "",
+            "OK"
+        ]
+        for i in 0..<80 {
+            lines += [
+                "Test Suite 'Group\(i)' started at 2026-12-16.",
+                "Test Case '-[Group\(i) testExample]' started.",
+                "Test Case '-[Group\(i) testExample]' passed (0.001 seconds).",
+                "Test Suite 'Group\(i)' passed at 2026-12-16.",
+                "Executed 1 test, with 0 failures (0 unexpected) in 0.001 seconds"
+            ]
+        }
+        for (name, count) in [("StorageTests", 114), ("MenuTests", 98)] {
+            lines += [
+                "Test Suite '\(name).xctest' passed at 2026-12-16.",
+                "Executed \(count) tests, with 0 failures (0 unexpected) in 0.123 seconds",
+                "Test Suite 'All tests' passed at 2026-12-16.",
+                "Executed \(count) tests, with 0 failures (0 unexpected) in 0.124 seconds"
+            ]
+        }
+        lines += ["Build complete! (0.70 sec)", "Installed: /tmp/ExampleDev.app"]
+        let result = try scan(lines.joined(separator: "\n"))
+        XCTAssertTrue(result.text.contains("selected excerpts"))
+        for needle in section.dropFirst(2) + [
+            "ResourceWarning: unclosed database", "error: conflicting arguments",
+            "Ran 352 tests in 22.820s", ": OK", "StorageTests.xctest",
+            "Executed 114 tests", "MenuTests.xctest", "Executed 98 tests",
+            "Installed: /tmp/ExampleDev.app"
+        ] {
+            XCTAssertTrue(result.text.contains(needle), needle)
+        }
+        let selected = result.text.components(separatedBy: "\n")
+        XCTAssertLessThanOrEqual(selected.filter { $0.hasSuffix(": ok") }.count, 2)
+        XCTAssertLessThan(selected.filter { $0.contains("Executed 1 test,") }.count, 20)
+        XCTAssertLessThan(result.shownLines, 180)
+    }
+
+    func testShortAcknowledgementsAndExplicitTerminalOKRemainAvailable() throws {
+        let short = try compact("first\nok\nsecond\nok")
+        XCTAssertTrue(short.contains("2: ok"))
+        XCTAssertTrue(short.contains("4: ok"))
+        let long = try compact(noisyBuild + "=== Verification ===\nresult: checked\n\nok")
+        XCTAssertTrue(long.hasSuffix(": ok"))
+        XCTAssertTrue(long.contains("=== Verification ==="))
+        XCTAssertTrue(long.contains("result: checked"))
+    }
+
     func testCancellationAndMissingFile() async throws {
         let file = research.appendingPathComponent("fixtures/build-install-success.log")
         let task = Task {

@@ -28,7 +28,7 @@ public enum OutputHighlight {
     // Match specific tool output, not every occurrence of words like "error".
     private static let diagnostics = [
         Rule(#"(?i)(?:^|\s)(fatal error:|fatal:|error(?:\[[^\]\r\n]+\])?:|panic:|Traceback \(most recent call last\):|[\w.]+(?:Error|Exception):|\[runner error\]|CONFLICT \([^)]+\):|npm ERR!|Target app did not quit; installation refused\.|(?-i:FAIL(?:URES)?)(?=[:!\s]|$)|\b(?:build|test (?:case|suite|run))\b.{0,160}?\bfailed\b|\b[1-9]\d* (?:failures?|errors?)\b|(?:✘|✗) Test\b.*(?:failed|recorded an issue)|(?:iOS )?deployment stopped \(exit [1-9]\d*\)|\*\* [A-Z ]+FAILED \*\*)"#, .error, 1),
-        Rule(#"(?i)(?:^|\s)(warning:|warn:|npm WARN|\b[1-9]\d* warnings?\b)"#, .warning, 1)
+        Rule(#"(?i)(?:^|\s)(warning:|warn:|[\w.]+Warning:|npm WARN|\b[1-9]\d* warnings?\b)"#, .warning, 1)
     ]
     // Shared semantic anchors: Compact retains evidence, while the editor colors it.
     private static let milestones = [
