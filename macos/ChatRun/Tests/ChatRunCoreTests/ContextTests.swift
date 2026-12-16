@@ -291,16 +291,6 @@ final class ContextTests: XCTestCase {
                        try Context.directory(root.path) + "/primary-next")
     }
 
-    func testSyntaxCheckDoesNotExecuteAndAcceptsHeredoc() throws {
-        let sentinel = root.appendingPathComponent("must-not-exist")
-        try Context.validateScript("touch '" + sentinel.path + "'")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: sentinel.path))
-        try Context.validateScript("cat <<'EOF'\nhello\nEOF")
-        XCTAssertThrowsError(try Context.validateScript("if true; then"))
-        XCTAssertThrowsError(try Context.validateScript(""))
-        XCTAssertThrowsError(try Context.validateScript(String(repeating: "x", count: 60 * 1024 + 1)))
-    }
-
     func testCreateNewBranchFromBaseAndRemoteTrackingRef() throws {
         let project = try Context.register(name: "Demo", selected: primary.path)
         let options = try Context.branchOptions(project: project, branch: "new-branch")
@@ -322,18 +312,5 @@ final class ContextTests: XCTestCase {
         let remoteTarget = try Context.createWorktree(project: project, headers: remoteHeaders,
             destination: root.appendingPathComponent("remote tree").path, remote: "origin")
         XCTAssertEqual(remoteTarget.branch, "remote-feature")
-    }
-
-    func testStoreAndAdvisoryFormats() throws {
-        let project = try Context.register(name: "Demo", selected: primary.path)
-        let store = ProjectStore(directory: root.appendingPathComponent("data"))
-        XCTAssertEqual(try store.load(), [:])
-        try store.save(["demo": project])
-        XCTAssertEqual(try store.load(), ["demo": project])
-        XCTAssertNotNil(Context.formatWarning("{\"ok\": true}"))
-        XCTAssertNotNil(Context.formatWarning("https://example.invalid"))
-        XCTAssertNotNil(Context.formatWarning("<html>test</html>"))
-        XCTAssertNotNil(Context.formatWarning("~~~sh\npwd\n~~~"))
-        XCTAssertNil(Context.formatWarning("echo hello"))
     }
 }

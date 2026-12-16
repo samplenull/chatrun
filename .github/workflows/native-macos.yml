@@ -1,7 +1,7 @@
 name: Native macOS
 on:
   push:
-    branches: [main, feat/native-macos]
+    branches: [main]
     paths:
       - 'macos/**'
       - 'scripts/build-app.sh'
@@ -13,8 +13,12 @@ on:
       - 'scripts/build-app.sh'
       - 'scripts/install-app.sh'
       - '.github/workflows/native-macos.yml'
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: native-macos-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   dev:
     runs-on: macos-15
@@ -23,24 +27,33 @@ jobs:
         with:
           fetch-depth: 0
       - name: Test Swift package
-        run: swift test --package-path macos/ChatRun
+        run: swift test --package-path macos/ChatRun --parallel --num-workers 4
       - name: Check shell scripts
         run: |
           bash -n scripts/build-app.sh
           bash -n scripts/install-app.sh
+      # Release compilation is important: optimized builds have caught
+      # compiler failures that debug tests did not.
+      - name: Compile Release
+        if: github.event_name == 'pull_request'
+        run: swift build --package-path macos/ChatRun --configuration release --product ChatRun
       - name: Build signed Dev bundle
+        if: github.event_name != 'pull_request'
         env:
           SIGN_IDENTITY: '-'
         run: bash scripts/build-app.sh --dev
       - name: Verify Dev bundle
+        if: github.event_name != 'pull_request'
         run: |
           codesign --verify --strict build/ChatRunDev.app
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/ChatRunDev.app/Contents/Info.plist)" = com.samplenull.chatrun.dev
       - name: Build signed Stable bundle (Release)
+        if: github.event_name != 'pull_request'
         env:
           SIGN_IDENTITY: '-'
         run: bash scripts/build-app.sh --stable
       - name: Verify Stable bundle
+        if: github.event_name != 'pull_request'
         run: |
           codesign --verify --strict build/ChatRun.app
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/ChatRun.app/Contents/Info.plist)" = com.samplenull.chatrun

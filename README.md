@@ -2,7 +2,7 @@
 
 A lightweight native macOS utility for running copied shell snippets and returning their output to AI conversations — without searching for a terminal tab.
 
-**Version 0.5.0 — Automatic worktree preparation, semantic output, and a keyboard-first review workflow.** No Alfred, Python runtime, model, API key or cloud service is required. The original Alfred v0.1.8 prototype remains available in this repository: [Alfred instructions](README.alfred.md).
+**Version 0.5.0 — Automatic worktree preparation, semantic output, and a keyboard-first review workflow.** No Alfred, Python runtime, model, API key or cloud service is required.
 
 ## Install from source
 
@@ -16,6 +16,10 @@ bash scripts/install-app.sh --stable
 The installer builds, signs, verifies and installs the release configuration into `~/Applications/ChatRun.app`. The configured local signing identity is used automatically. For a separate debug build, use `--dev` instead.
 
 Stable and Dev have separate bundle identifiers, settings, project registries and run histories. Quit Dev before launching Stable if they share a global shortcut. Update the running app through Terminal or another runner, not through its own active command.
+
+## Development
+
+For quick changes run `swift test --package-path macos/ChatRun --skip 'ContextTests|ShellRunnerTests'`. For a full regression pass use `swift test --package-path macos/ChatRun --parallel --num-workers 4`. The full suite includes real Git and shell-process integration tests. See the [development notes](docs/NATIVE_MACOS_DEV.md).
 
 ## Use
 
