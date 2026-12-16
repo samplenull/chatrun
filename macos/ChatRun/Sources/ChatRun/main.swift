@@ -1296,16 +1296,32 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         }
                         if options.localExists {
                             addChoice("Existing local branch", source: .local)
-                        } else if !options.remotes.isEmpty {
-                            for remote in options.remotes {
-                                addChoice("Track \(remote)/\(branch)", source: .tracking(remote))
+                        } else if let name = headers.remote {
+                            if remotes.contains(name) {
+                                if options.remotes.contains(name) {
+                                    addChoice("Track \(name)/\(branch)", source: .tracking(name))
+                                } else {
+                                    addChoice("Fetch \(name)/\(branch)", source: .fetch(name))
+                                }
+                            }
+                        } else if let name = headers.base {
+                            if options.remotes.isEmpty {
+                                for ref in options.bases where ref == name || ref == "refs/heads/" + name || ref == "refs/remotes/" + name {
+                                    addChoice("NEW branch from \(ref)", source: .base(ref))
+                                }
                             }
                         } else {
                             for remote in remotes {
-                                addChoice("Fetch \(remote)/\(branch)", source: .fetch(remote))
+                                if options.remotes.contains(remote) {
+                                    addChoice("Track \(remote)/\(branch)", source: .tracking(remote))
+                                } else {
+                                    addChoice("Fetch \(remote)/\(branch)", source: .fetch(remote))
+                                }
                             }
-                            for ref in options.bases {
-                                addChoice("NEW branch from \(ref)", source: .base(ref))
+                            if options.remotes.isEmpty {
+                                for ref in options.bases {
+                                    addChoice("NEW branch from \(ref)", source: .base(ref))
+                                }
                             }
                         }
                         guard !sources.isEmpty else {
