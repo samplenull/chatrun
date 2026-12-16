@@ -339,6 +339,114 @@ final class CompactOutputTests: XCTestCase {
         XCTAssertTrue(long.contains("result: checked"))
     }
 
+    // These logs are data, not commands: no external process, project,
+    // deployment, database, or installed tool is needed to exercise Compact.
+    func testDetachedAcknowledgementsDoNotCrowdOutDiagnosticSections() throws {
+        for repetitions in [300, 600, 1200] {
+            let prefix = (0..<repetitions).map {
+                "test_action_\($0) (sample.ActionTests.test_action_\($0)) ... processed batch \($0 % 7)\nok"
+            }.joined(separator: "\n")
+            let evidence = """
+            === Integrity check ===
+              records | 462331
+              missing | 17
+              duplicates | 0
+            """
+            let log = prefix + "\n" + evidence + "\n\n" + prefix +
+                "\nRan \(repetitions * 2) tests in 12.34s\n\nOK\nInstalled: /tmp/Example.app"
+            let result = try scan(log)
+            XCTAssertTrue(result.text.contains("selected excerpts"))
+            for row in evidence.components(separatedBy: "\n") {
+                XCTAssertTrue(result.text.contains(row), row)
+            }
+            XCTAssertTrue(result.text.contains("Ran \(repetitions * 2) tests"))
+            XCTAssertTrue(result.text.contains(": OK"))
+            XCTAssertFalse(result.text.components(separatedBy: "\n").contains { $0.hasSuffix(": ok") })
+            XCTAssertLessThan(result.text.utf8.count, log.utf8.count / 4)
+        }
+    }
+
+    func testAcknowledgementAfterDiagnosticKeepsItsMeaning() throws {
+        let fragment = """
+        test_invalid_option (sample.ArgumentTests.test_invalid_option) ... usage: example [-h]
+        example: error: conflicting arguments
+        ok
+        test_resource (sample.ResourceTests.test_resource) ... ResourceWarning: unclosed database
+        ResourceWarning: Enable tracemalloc to get the object allocation traceback
+        ok
+        test_normal (sample.ResourceTests.test_normal) ... routine work
+        ok
+        """
+        let result = try compact(noisyBuild + fragment + "\n" + noisyBuild + "Ran 3 tests in 0.2s\nOK")
+        XCTAssertTrue(result.contains("test_invalid_option"))
+        XCTAssertTrue(result.contains("error: conflicting arguments"))
+        XCTAssertTrue(result.contains("ResourceWarning: unclosed database"))
+        XCTAssertTrue(result.contains("ResourceWarning: Enable tracemalloc"))
+        XCTAssertEqual(result.components(separatedBy: "\n").filter { $0.hasSuffix(": ok") }.count, 2)
+        XCTAssertTrue(result.contains(": OK"))
+    }
+
+    func testExplicitSectionCanContainAnAcknowledgementAndEmptySectionDoesNotConsumeTests() throws {
+        let fragment = """
+        === Database integrity ===
+        ok
+        === Remaining files ===
+        test_example (sample.SampleTests.test_example) ... ok
+        test_another (sample.SampleTests.test_another) ... ok
+        """
+        let result = try compact(noisyBuild + fragment + "\n" + noisyBuild + "Build complete!")
+        XCTAssertTrue(result.contains("5001: === Database integrity ===\n5002: ok\n5003: === Remaining files ==="))
+        XCTAssertFalse(result.contains("test_example"))
+        XCTAssertFalse(result.contains("test_another"))
+    }
+
+    func testRepeatedSuccessfulSummariesKeepOuterResultNamesAndFailureCounts() throws {
+        let suites = (0..<250).map {
+            """
+            Test Suite 'Group\($0)' passed at 2026-12-16.
+            Executed 2 tests, with 0 failures (0 unexpected) in 0.001 seconds
+            """
+        }.joined(separator: "\n")
+        let result = try compact(noisyBuild + suites + "\n" + """
+        Test Suite 'FirstBundle.xctest' passed at 2026-12-16.
+        Executed 500 tests, with 0 failures (0 unexpected) in 2.000 seconds
+        Test Suite 'All tests' passed at 2026-12-16.
+        Executed 500 tests, with 0 failures (0 unexpected) in 2.010 seconds
+        """ + "\n" + suites + "\n" + """
+        Test Suite 'BrokenGroup' failed at 2026-12-16.
+        Executed 2 tests, with 1 failure (0 unexpected) in 0.010 seconds
+        Test Suite 'SecondBundle.xctest' failed at 2026-12-16.
+        Executed 502 tests, with 1 failure (0 unexpected) in 2.100 seconds
+        """ + "\n" + noisyBuild + "** TEST FAILED **")
+        for needle in ["FirstBundle.xctest", "All tests", "Executed 500 tests",
+                       "BrokenGroup", "Executed 2 tests, with 1 failure",
+                       "SecondBundle.xctest", "Executed 502 tests, with 1 failure",
+                       "** TEST FAILED **"] {
+            XCTAssertTrue(result.contains(needle), needle)
+        }
+        XCTAssertLessThan(result.components(separatedBy: "\n").filter {
+            $0.contains("Executed 2 tests, with 0 failures")
+        }.count, 25)
+    }
+
+    func testCompactSelectionIsDeterministicAndDoesNotModifyInput() throws {
+        let log = noisyBuild + """
+        === Migration result ===
+        applied: 3
+        skipped: 2
+
+        warning: stale index
+        """ + "\n" + noisyBuild + "Installed: /tmp/Example.app"
+        let first = try scan(log)
+        let second = try scan(log)
+        XCTAssertEqual(first.text, second.text)
+        XCTAssertEqual(first.totalLines, second.totalLines)
+        XCTAssertEqual(first.shownLines, second.shownLines)
+        XCTAssertTrue(first.text.contains("applied: 3"))
+        XCTAssertTrue(first.text.contains("skipped: 2"))
+        XCTAssertTrue(first.text.contains("warning: stale index"))
+    }
+
     func testCancellationAndMissingFile() async throws {
         let file = research.appendingPathComponent("fixtures/build-install-success.log")
         let task = Task {
