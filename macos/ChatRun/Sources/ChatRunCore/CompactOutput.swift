@@ -223,7 +223,9 @@ private struct Sample {
     private var firstBytes = 0
     private var recentBytes = 0
     private var lastID = 0
-    var limit = 8192
+    private let limit: Int
+
+    init(limit: Int = 8192) { self.limit = limit }
 
     mutating func add(_ row: Row) {
         guard row.id > lastID else { return }
@@ -298,7 +300,10 @@ private struct Excerpt {
             sectionRemaining = 16
         } else if sectionRemaining > 0 {
             // A heading owns a short contiguous block, not the next build/test phase.
-            if text.isEmpty || row.kind == .progress || row.kind == .acknowledgement
+            if row.kind == .acknowledgement && sectionRemaining == 16 {
+                sections.add(row)
+                sectionRemaining = 0
+            } else if text.isEmpty || row.kind == .progress || row.kind == .acknowledgement
                 || text.hasPrefix("Test Suite ") || text.hasPrefix("Test Case ")
                 || (text.hasPrefix("test_") && text.contains(" ... ")) {
                 sectionRemaining = 0
