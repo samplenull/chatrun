@@ -361,6 +361,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var replayTarget: Target?
     private var elapsedTimer: Timer?
     private var completionFocus = false
+    private var captureFocus = CaptureRunFocus()
     private var launchTime: Date?
     private var modalDepth = 0
     private var rawCopyInProgress = false
@@ -437,9 +438,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let preferred = saved.flatMap(Shortcut.init(rawValue:)) ?? (isDev ? .controlOptionCommandR : .optionCommandR)
         let result = hotKey.register(preferred)
         if result == noErr { shortcut = preferred }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             guard let self, let window = self.workspace, event.window === window,
                   window.attachedSheet == nil, self.modalDepth == 0 else { return event }
+            // Intentional interaction takes precedence over asynchronous capture focus.
+            if event.type != .keyDown {
+                self.captureFocus.cancel()
+                return event
+            }
             if event.keyCode == 53 { self.dismiss(); return nil }
             let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
                 .intersection([.command, .shift, .control, .option])
@@ -456,6 +462,18 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     self.runCommand(nil)
                     return nil
                 }
+                if mods.isEmpty {
+                    switch self.captureFocus.returnAction(responder: self.captureResponder(window), canRun: self.canRun) {
+                    case .run:
+                        self.runCommand(nil)
+                        return nil
+                    case .blocked:
+                        NSSound.beep()
+                        return nil
+                    case .forward:
+                        break
+                    }
+                }
                 if mods.isEmpty, self.copyButton.isEnabled,
                     window.firstResponder === self.copyButton
                         || (self.completionFocus && window.firstResponder !== self.input.editor)
@@ -464,6 +482,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     return nil
                 }
             }
+            self.captureFocus.cancel()
             return event
         }
         rebuildMenu()
@@ -983,6 +1002,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         if completionFocus && copyButton.isEnabled { focusCopyAction() }
+        else if captureFocus.isRequested { focusCapturedRunIfReady() }
         else if !running { window.makeFirstResponder(input.editor) }
         renderCurrentOutput()
         updateElapsedTimer()
@@ -1005,7 +1025,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             NSSound.beep()
             return
         }
-        populate(snapshot)
+        populate(snapshot, preferRun: true)
     }
 
     #if !BASELINE_WORKSPACE
@@ -1038,7 +1058,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     func windowDidChangeOcclusionState(_ notification: Notification) { updateElapsedTimer() }
     #endif
 
-    private func populate(_ snapshot: String?) {
+    private func populate(_ snapshot: String?, preferRun: Bool = false) {
+        captureFocus.cancel()
         showWorkspace()
         clipboardError = snapshot == nil ? "Clipboard has no readable text." : nil
         input.editor.string = snapshot ?? ""
@@ -1055,14 +1076,22 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         chosen = nil
         replayTarget = nil
         lastHeaders = nil
+        // Context resolution is asynchronous: do not focus a disabled Run button,
+        // and do not leave Return editing a newly captured clipboard snippet.
+        if preferRun, snapshot?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+            captureFocus.request()
+            workspace?.makeFirstResponder(nil)
+        } else {
+            workspace?.makeFirstResponder(input.editor)
+        }
         refreshContext()
-        workspace?.makeFirstResponder(input.editor)
     }
 
     @objc private func resume(_ sender: Any?) { showWorkspace() }
 
     func textDidChange(_ notification: Notification) {
         guard !running, !creating, inspection == nil else { return }
+        captureFocus.cancel()
         if currentRecord != nil { clearResult() }
         completionFocus = false
         clipboardError = nil
@@ -1573,6 +1602,22 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                       message: "Run storage unavailable: " + runStoreError, color: .systemRed)
         }
         updateStatus()
+        focusCapturedRunIfReady()
+    }
+
+    private func captureResponder(_ window: NSWindow) -> CaptureRunFocus.Responder {
+        if window.firstResponder === runButton { return .run }
+        if window.firstResponder == nil || window.firstResponder === window { return .neutral }
+        return .other
+    }
+
+    private func focusCapturedRunIfReady() {
+        guard let window = workspace, window.isVisible, window.isKeyWindow,
+              window.attachedSheet == nil, modalDepth == 0,
+              captureFocus.shouldFocus(responder: captureResponder(window), canRun: canRun) else { return }
+        // On systems where buttons cannot become first responder, keep the
+        // neutral responder; the explicit Return handler is the fallback.
+        if !window.makeFirstResponder(runButton) { window.makeFirstResponder(nil) }
     }
 
     private var replacesUnsavedDraft: Bool {
@@ -1625,6 +1670,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     @objc private func runCommand(_ sender: Any?) {
         guard canRun, let runner, let expected = inspection?.target ?? target, let window = workspace,
               window.attachedSheet == nil else { return }
+        captureFocus.cancel()
         let script = input.editor.string
         let saved = inspection
         let preparation = saved == nil ? worktreePlan : nil
@@ -2143,6 +2189,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func dismiss() {
         guard workspace?.attachedSheet == nil, modalDepth == 0 else { return }
+        captureFocus.cancel()
         workspace?.orderOut(nil)
         updateElapsedTimer()
         if let previousApp, !previousApp.isTerminated {
@@ -2153,7 +2200,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { dismiss(); return false }
 
-    func windowDidResignKey(_ notification: Notification) { hideAfterFocusLoss() }
+    func windowDidBecomeKey(_ notification: Notification) { focusCapturedRunIfReady() }
+
+    func windowDidResignKey(_ notification: Notification) {
+        captureFocus.cancel()
+        hideAfterFocusLoss()
+    }
 
     func applicationDidResignActive(_ notification: Notification) { hideAfterFocusLoss() }
 
